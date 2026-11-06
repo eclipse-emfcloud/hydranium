@@ -15,7 +15,7 @@ import { DuplicateClientIdError } from '../../../src/documents/client-session-er
 import { type SessionEndCause } from '../../../src/documents/client-session-registry.js';
 import { type ModelUpdatedEvent } from '../../../src/langium/model-service/model-events.js';
 import { type AstDiagnostic } from '../../../src/langium/validation/document-validator.js';
-import { makeFakeAstNode, makeFakeDocument, makeTestServices } from '../../../src/testing/index.js';
+import { makeCapturingLogger, makeFakeAstNode, makeFakeDocument, makeTestServices } from '../../../src/testing/index.js';
 
 interface FakeRoot extends AstNode {
    readonly $type: 'FakeRoot';
@@ -175,6 +175,23 @@ describe('ModelService workspace events', () => {
 
       expect(filtered).toEqual([URI_B]);
       expect(all).toEqual([URI_A, URI_B]);
+   });
+
+   it('onModelDeleted logs a listener that throws and still reaches the others', () => {
+      const { logger, lines } = makeCapturingLogger();
+      const { modelService: models, documentBuilder } = makeTestServices<FakeRoot>({ logger });
+      const deleted: string[] = [];
+      models.onModelDeleted(() => {
+         throw new Error('boom');
+      });
+      models.onModelDeleted(event => deleted.push(event.uri));
+
+      documentBuilder.fireOnUpdate([], [URI.parse(URI_A)]);
+
+      expect(deleted).toEqual([URI_A]);
+      expect(lines.filter(line => line.level === 'error').map(line => line.message)).toEqual([
+         expect.stringContaining('onModelDeleted listener threw: Error: boom')
+      ]);
    });
 
    it('onDirtyChanged and onModelReleased filter by URI', () => {
