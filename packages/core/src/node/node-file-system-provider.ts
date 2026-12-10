@@ -407,23 +407,27 @@ export class DefaultFileSystemProvider extends NodeFileSystemProvider implements
    }
 
    /**
-    * Real on-disk identity of `uri` via `fs.realpathSync` — symlinks collapsed,
-    * `..`/`.` walked, case-folded on case-insensitive filesystems. A non-`file:`
-    * URI cannot be statted, so it passes through unchanged (treated as present).
-    * A resolution failure (missing / unreadable) returns `undefined` — the
-    * filesystem's "absent" signal the document-identity policy depends on.
+    * Real on-disk identity of `uri` via `fs.realpathSync.native` — symlinks
+    * collapsed, `..`/`.` walked, case-folded on case-insensitive filesystems. A
+    * non-`file:` URI cannot be statted, so it passes through unchanged (treated
+    * as present). A resolution failure (missing / unreadable) returns
+    * `undefined` — the filesystem's "absent" signal the document-identity policy
+    * depends on.
     *
-    * Uncached on purpose: `realpathSync` is a syscall, but the kernel caches the
-    * dentry/inode lookups it walks, so repeated resolution of a live path is
-    * cheap. A userspace cache would add a staleness hazard (a re-pointed symlink
-    * resolving to its old target with no invalidation) for no measured gain.
+    * Uncached on purpose: the native call is a single `realpath(3)`, unlike the
+    * JavaScript `fs.realpathSync`, which makes an `lstat` per path segment and
+    * does not case-fold, and the kernel caches the dentry/inode lookups it
+    * walks, so repeated resolution of a live path is cheap. A userspace cache
+    * would add a staleness hazard (a re-pointed symlink resolving to its old
+    * target with no invalidation); #658 has the measurements behind leaving it
+    * out.
     */
    realpath(uri: URI): URI | undefined {
       if (uri.scheme !== 'file') {
          return uri;
       }
       try {
-         return URI.file(realpathSync(uri.fsPath));
+         return URI.file(realpathSync.native(uri.fsPath));
       } catch {
          return undefined;
       }
@@ -472,7 +476,7 @@ function hasParentSegment(uri: URI): boolean {
 }
 
 /** `path` with its links followed; see `DefaultFileSystemProvider.resolveLinks`. */
-function followLinks(path: string, real: (path: string) => string = realpathSync, hops = 0): string {
+function followLinks(path: string, real: (path: string) => string = realpathSync.native, hops = 0): string {
    try {
       return real(path);
    } catch {

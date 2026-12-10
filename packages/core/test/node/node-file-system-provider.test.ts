@@ -95,6 +95,16 @@ describe('DefaultFileSystemProvider.realpath', () => {
       expect(provider.realpath(URI.file(join(realDir, 'absent.fake')))).toBeUndefined();
    });
 
+   it('answers the on-disk spelling of a path given in another case, where the filesystem ignores case', context => {
+      // The default filesystems of the Windows and macOS legs. The JavaScript
+      // `fs.realpathSync` keeps the case it was given, so two spellings of
+      // one file would key two documents.
+      writeFileSync(join(realDir, 'Mixed.fake'), 'content');
+      context.skip(!existsSync(join(realDir, 'mixed.fake')), 'case-sensitive filesystem');
+      const resolved = provider.realpath(URI.file(join(realDir, 'mixed.fake')));
+      expect(resolved && UriUtils.basename(resolved)).toBe('Mixed.fake');
+   });
+
    describe('resolveLinks', () => {
       const normalized = (uri: URI): string => UriUtils.normalize(uri);
 
