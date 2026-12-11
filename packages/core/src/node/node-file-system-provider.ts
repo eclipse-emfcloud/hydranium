@@ -17,6 +17,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { type WritableFileSystemProvider } from '../langium/workspace/file-system-provider.js';
 import { isFileNotFound } from '../langium/workspace/file-not-found.js';
 import { type SelfSaveRegistry } from '../langium/workspace/self-save-registry.js';
+import { documentRealpath } from './document-realpath.js';
 import { RENAME_GAP_BUDGET_MS, renameOverOpenReaders } from './rename-over-open-readers.js';
 import { type LogNameOptions } from '../langium/diagnostics/logger.js';
 import { serverSharedFactory, type ServerSharedServicesMinimal } from '../langium/shared-services.js';
@@ -407,27 +408,27 @@ export class DefaultFileSystemProvider extends NodeFileSystemProvider implements
    }
 
    /**
-    * Real on-disk identity of `uri` via `fs.realpathSync.native` — symlinks
-    * collapsed, `..`/`.` walked, case-folded on case-insensitive filesystems. A
+    * Real on-disk identity of `uri` via {@link documentRealpath} — symlinks
+    * collapsed, `..`/`.` walked, and case-folded on a case-insensitive
+    * filesystem except on Windows, where the drive is kept as spelled. A
     * non-`file:` URI cannot be statted, so it passes through unchanged (treated
     * as present). A resolution failure (missing / unreadable) returns
     * `undefined` — the filesystem's "absent" signal the document-identity policy
     * depends on.
     *
-    * Uncached on purpose: the native call is a single `realpath(3)`, unlike the
-    * JavaScript `fs.realpathSync`, which makes an `lstat` per path segment and
-    * does not case-fold, and the kernel caches the dentry/inode lookups it
-    * walks, so repeated resolution of a live path is cheap. A userspace cache
-    * would add a staleness hazard (a re-pointed symlink resolving to its old
-    * target with no invalidation); #658 has the measurements behind leaving it
-    * out.
+    * Uncached on purpose: outside Windows it is a single `realpath(3)`, unlike
+    * the JavaScript `fs.realpathSync`, which makes an `lstat` per path segment,
+    * and the kernel caches the dentry/inode lookups it walks, so repeated
+    * resolution of a live path is cheap. A userspace cache would add a staleness
+    * hazard (a re-pointed symlink resolving to its old target with no
+    * invalidation); #658 has the measurements behind leaving it out.
     */
    realpath(uri: URI): URI | undefined {
       if (uri.scheme !== 'file') {
          return uri;
       }
       try {
-         return URI.file(realpathSync.native(uri.fsPath));
+         return URI.file(realpathOfDocument(uri.fsPath));
       } catch {
          return undefined;
       }
@@ -475,8 +476,10 @@ function hasParentSegment(uri: URI): boolean {
    return uri.fsPath.split(sep).includes('..');
 }
 
+const realpathOfDocument = documentRealpath();
+
 /** `path` with its links followed; see `DefaultFileSystemProvider.resolveLinks`. */
-function followLinks(path: string, real: (path: string) => string = realpathSync.native, hops = 0): string {
+function followLinks(path: string, real: (path: string) => string = realpathOfDocument, hops = 0): string {
    try {
       return real(path);
    } catch {

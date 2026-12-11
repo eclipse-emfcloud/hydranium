@@ -96,10 +96,12 @@ describe('DefaultFileSystemProvider.realpath', () => {
    });
 
    it('answers the on-disk spelling of a path given in another case, where the filesystem ignores case', context => {
-      // The default filesystems of the Windows and macOS legs. The JavaScript
+      // The default filesystem of the macOS leg. The JavaScript
       // `fs.realpathSync` keeps the case it was given, so two spellings of
-      // one file would key two documents.
+      // one file would key two documents; Windows uses it anyway, to keep
+      // mapped and `subst` drives (see `documentRealpath`).
       writeFileSync(join(realDir, 'Mixed.fake'), 'content');
+      context.skip(process.platform === 'win32', 'Windows keeps the spelling it is given');
       context.skip(!existsSync(join(realDir, 'mixed.fake')), 'case-sensitive filesystem');
       const resolved = provider.realpath(URI.file(join(realDir, 'mixed.fake')));
       expect(resolved && UriUtils.basename(resolved)).toBe('Mixed.fake');
