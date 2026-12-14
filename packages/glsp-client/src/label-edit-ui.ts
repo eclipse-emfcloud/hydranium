@@ -14,10 +14,13 @@ import { injectable } from 'inversify';
  * Sprotty 1.4 leaves a delayed blur submission alive when its label editor
  * closes. The same input serves the next label, so that callback can submit
  * or close a later edit. Keep the blur timer owned by the visible editor.
+ * GLSP 2.9 ships the same handler, so this class goes once the GLSP peer
+ * floor reaches 2.9.
  */
 @injectable()
 export class HydraniumLabelEditUI extends GlspEditLabelUI {
-   protected blurTimeout: number | undefined;
+   /** Declared without emit, because GLSP 2.9 declares the same field on the base. */
+   declare protected blurTimeout: number | undefined;
 
    protected override configureAndAdd(element: HTMLInputElement | HTMLTextAreaElement, containerElement: HTMLElement): void {
       // The base installs an anonymous blur listener whose timer cannot be
@@ -30,6 +33,10 @@ export class HydraniumLabelEditUI extends GlspEditLabelUI {
       target.addEventListener('keydown', event => this.hideIfEscapeEvent(event));
       target.addEventListener('keyup', event => this.validateLabelIfContentChange(event, element.value));
       target.addEventListener('blur', () => {
+         // With no element to take the focus back, the blur arrives only after hide.
+         if (!this.isActive) {
+            return;
+         }
          window.clearTimeout(this.blurTimeout);
          this.blurTimeout = window.setTimeout(() => {
             this.blurTimeout = undefined;

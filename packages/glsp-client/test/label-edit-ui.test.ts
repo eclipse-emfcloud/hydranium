@@ -19,6 +19,11 @@ class TestableLabelEditUI extends HydraniumLabelEditUI {
       this.configureAndAdd(input, { appendChild: () => undefined } as unknown as HTMLElement);
    }
 
+   /** Stands in for `show`, which needs a model and a label to edit. */
+   setActive(active: boolean): void {
+      this.isActive = active;
+   }
+
    protected override async applyLabelEdit(): Promise<void> {
       this.applications++;
    }
@@ -44,6 +49,7 @@ describe('HydraniumLabelEditUI', () => {
       const ui = new TestableLabelEditUI();
       const input = makeInput();
       ui.configure(input);
+      ui.setActive(true);
       input.dispatchEvent(new Event('blur'));
       expect(ui.applications).toBe(0);
       await vi.runAllTimersAsync();
@@ -54,6 +60,7 @@ describe('HydraniumLabelEditUI', () => {
       const ui = new TestableLabelEditUI();
       const input = makeInput();
       ui.configure(input);
+      ui.setActive(true);
       vi.spyOn(GlspEditLabelUI.prototype, 'hide').mockImplementation(() => {
          input.dispatchEvent(new Event('blur'));
       });
@@ -63,5 +70,19 @@ describe('HydraniumLabelEditUI', () => {
       input.dispatchEvent(new Event('blur'));
       await vi.runAllTimersAsync();
       expect(ui.applications).toBe(1);
+   });
+
+   it('ignores a blur that arrives after the editor is hidden', async () => {
+      const ui = new TestableLabelEditUI();
+      const input = makeInput();
+      ui.configure(input);
+      ui.setActive(true);
+      vi.spyOn(GlspEditLabelUI.prototype, 'hide').mockImplementation(() => ui.setActive(false));
+      ui.hide();
+      input.dispatchEvent(new Event('blur'));
+      // The next label opens before the blur timer would have run.
+      ui.setActive(true);
+      await vi.runAllTimersAsync();
+      expect(ui.applications).toBe(0);
    });
 });
