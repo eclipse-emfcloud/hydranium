@@ -24,6 +24,7 @@ export * from './langium/keys/index.js';
 export * from './langium/documentation/index.js';
 export * from './langium/labeling/index.js';
 export * from './langium/naming/index.js';
+export * from './langium/parser/index.js';
 export * from './langium/project/index.js';
 export * from './langium/residency/index.js';
 export * from './langium/scope/index.js';
