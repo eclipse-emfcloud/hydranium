@@ -422,14 +422,16 @@ jobs:
           // version fails and names whoever held it back. A release target
           // has exactly one candidate under the same rule, which is why a
           // package missing there is fatal rather than silently rounded down.
-          const counterOf = (version) => /^next\.(\d+)$/.exec(prerelease(version) ?? '');
+          // From 1.78 Theia writes the commit SHA into the prerelease itself,
+          // as `-next.N.sha-<hex>`, rather than as build metadata.
+          const counterOf = (version) => /^next\.(\d+)(?:\.sha-[0-9a-f]+)?$/.exec(prerelease(version) ?? '');
           let candidates;
           if (prerelease(ceiling) === undefined) {
             candidates = [strip(ceiling)];
           } else {
             const ceilingCounter = counterOf(ceiling);
             if (!ceilingCounter) {
-              console.error('Cannot order the prerelease ' + ceiling + '; only -next.N is understood.');
+              console.error('Cannot order the prerelease ' + ceiling + '. Only -next.N and -next.N.sha-<hex> are understood.');
               process.exit(1);
             }
             candidates = [...versionsOf('@theia/core')]
