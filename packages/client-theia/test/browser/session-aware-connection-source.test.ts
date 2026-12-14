@@ -70,6 +70,8 @@ class FakeSocket {
    readonly sequences: number[] = [];
    readonly emitted: string[] = [];
    readonly acknowledgements: unknown[] = [];
+   /** The socket.io manager. Theia's source listens on it for reconnect attempts, which this fake never makes. */
+   readonly io = { opts: {}, on: (): void => undefined };
    protected readonly listeners = new Map<string, Set<Listener>>();
 
    on(event: string, listener: Listener): this {
