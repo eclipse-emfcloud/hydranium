@@ -37,7 +37,7 @@ npm install @hydranium/glsp-client-theia
 | `@theia/workspace`                | `^1.70.0`     |
 | `inversify`                       | `^6.1.3`      |
 | `snabbdom`                        | `~3.5.1`      |
-| `vscode-jsonrpc`                  | `^9.0.3`      |
+| `vscode-jsonrpc`                  | `^10.0.2`     |
 
 ## Wiring
 

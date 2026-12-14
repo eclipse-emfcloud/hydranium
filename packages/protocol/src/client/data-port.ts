@@ -45,7 +45,7 @@ import type { RpcConnectionLifecycle } from './rpc-connection';
  * Two constraints on an implementation:
  *
  * - **A webview implementation must import `vscode-jsonrpc/browser`**, not the
- *   package root. vscode-jsonrpc 9's root ships no runtime abstraction layer
+ *   package root. vscode-jsonrpc's root ships no runtime abstraction layer
  *   and throws `No runtime abstraction layer installed` on the first message.
  * - **Return a connection that is already `listen()`ing.** The proxy queues
  *   calls on the promise but never calls `listen` itself.

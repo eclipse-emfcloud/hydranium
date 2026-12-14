@@ -396,14 +396,16 @@ export class DefaultHydraniumWorkspaceManager extends DefaultWorkspaceManager im
     * Load one document the file traversal found, or answer `undefined` to
     * leave it out of the workspace.
     *
-    * A file whose read fails and that the provider's `existsSettled`, or
+    * A file that fails to load and that the provider's `existsSettled`, or
     * `exists` for a provider without it, reports gone is left out with a debug
     * line, since it went between the scan and the read. A file still there is
-    * read once more, since a replacing rename can hide its name for a moment;
-    * that read's failure, and cancellation, fail the startup. A check that
+    * loaded once more, since a replacing rename can hide its name for a moment.
+    * If that load fails too, whether the read, the parse or a factory override
+    * threw, the file is left out with a warning, as Langium leaves it out, so
+    * one file does not fail the startup. Cancellation still does. A check that
     * throws counts the file as there, since it cannot say the file went. The
     * skip is the startup's only: other callers of `getOrCreateDocument` still
-    * get the read error.
+    * get the error.
     */
    protected async loadTraversedDocument(uri: URI): Promise<LangiumDocument | undefined> {
       try {
@@ -417,7 +419,15 @@ export class DefaultHydraniumWorkspaceManager extends DefaultWorkspaceManager im
             this.tracer.debug(`Skipped ${uri.toString()}: it was removed between the workspace scan and its load`);
             return undefined;
          }
-         return this.langiumDocuments.getOrCreateDocument(uri);
+      }
+      try {
+         return await this.langiumDocuments.getOrCreateDocument(uri);
+      } catch (error: unknown) {
+         if (isOperationCancelled(error)) {
+            throw error;
+         }
+         this.tracer.warn(`Skipped ${uri.toString()}: it failed to load: ${describeErrorWithStack(error)}`);
+         return undefined;
       }
    }
 
@@ -590,9 +600,10 @@ export class DefaultHydraniumWorkspaceManager extends DefaultWorkspaceManager im
     *
     * A failed setup is logged here, since every framework waiter on
     * {@link workspaceInitialized} discards the rejection; an override that
-    * rejects the deferred itself logs its own failure. A failed startup also
-    * rejects `ready`, so its waiters fail rather than wait forever; an override
-    * that skips `super` and catches a failed startup rejects `_ready` too.
+    * rejects the deferred itself logs its own failure. A failed startup still
+    * resolves `ready`, as Langium's does, since document updates wait for it
+    * and would otherwise wait until a restart; an override that skips `super`
+    * and catches a failed startup resolves `_ready` too.
     */
    override async initializeWorkspace(folders: WorkspaceFolder[], cancelToken?: CancellationToken): Promise<void> {
       try {
@@ -605,10 +616,9 @@ export class DefaultHydraniumWorkspaceManager extends DefaultWorkspaceManager im
             this.tracer.error(`Initial workspace build failed: ${describeErrorWithStack(error)}`);
          }
          this.workspaceInitializedDeferred.reject(error);
-         // Langium settles `ready` only after a startup that succeeded. Marked
-         // handled, as logged above; a no-op once startup has resolved it.
-         this._ready.reject(error);
-         this._ready.promise.catch(() => undefined);
+         // Langium resolves `ready` once loading ends, but project discovery
+         // runs before that; a no-op once startup has resolved it.
+         this._ready.resolve();
          throw error;
       }
    }

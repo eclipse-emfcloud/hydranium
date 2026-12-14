@@ -78,7 +78,7 @@
     "snabbdom": "~3.5.1"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   },
   "//exports": "The stylesheet key is an asset entry, spelled as the exact filename so nothing becomes reachable automatically. It lets an adopter `@import` the sheet, re-bundle it or override it by specifier. `tsc` emits no assets, and `check:exports` asserts the file exists and ships through `files`.",
   "//peerDependencies": "`inversify` is imported plainly, as `@eclipse-glsp/client` imports it, and peered so the classes here decorate with the same copy the diagram container resolves; `@theia/core/shared/inversify` re-exports that copy, so a Theia frontend satisfies it without a second install. `snabbdom` is a peer for the `VNode` type the hidden-bounds updater reads, the same reason the Theia package peers it.",
