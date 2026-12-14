@@ -42,6 +42,7 @@ jobs:
     outputs:
       versions: ${{ steps.matrix.outputs.versions }}
       names: ${{ steps.matrix.outputs.names }}
+      theia-names: ${{ steps.matrix.outputs.theia-names }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,11 +104,14 @@ jobs:
             }
           }
           const names = new Set();
+          // Moved by a leg whose GLSP needs a newer Theia than the pin.
+          const theiaNames = new Set();
           for (const dir of dirs) {
             const manifest = JSON.parse(readFileSync(dir + '/package.json', 'utf8'));
             for (const block of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
               for (const name of Object.keys(manifest[block] ?? {})) {
                 if (name.startsWith('@eclipse-glsp/')) names.add(name);
+                if (name.startsWith('@theia/')) theiaNames.add(name);
               }
             }
           }
@@ -148,6 +152,7 @@ jobs:
           }
           console.log('versions=' + JSON.stringify(versions));
           console.log('names=' + JSON.stringify([...names]));
+          console.log('theia-names=' + JSON.stringify([...theiaNames]));
           NODE
 
       - name: Show the plan
@@ -260,6 +265,73 @@ jobs:
           console.log('Pinned ' + names.length + ' @eclipse-glsp/* packages to ' + process.env.GLSP_VERSION + '.');
           NODE
 
+      # A GLSP release can raise its Theia floor above our pin, and npm then
+      # refuses the tree. The leg moves every @theia/* to the oldest minor
+      # GLSP admits, which is the pairing an adopter on that release installs.
+      # Skipping the leg would drop the heads that do not use Theia as well.
+      - name: Move @theia/* to the floor this GLSP needs
+        id: theia
+        env:
+          GLSP_VERSION: ${{ steps.resolve.outputs.version }}
+          THEIA_NAMES: ${{ needs.plan.outputs.theia-names }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const { execFileSync } = require('child_process');
+          const view = (spec, field) => {
+            const raw = execFileSync('npm', ['view', spec, field, '--json'], { encoding: 'utf8' }).trim();
+            return raw ? JSON.parse(raw) : undefined;
+          };
+          const declared = view('@eclipse-glsp/theia-integration@' + process.env.GLSP_VERSION, 'peerDependencies')?.['@theia/core'];
+          const pinned = JSON.parse(fs.readFileSync('packages/glsp-client-theia/package.json', 'utf8')).devDependencies['@theia/core'];
+          const floorMatch = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(declared ?? '');
+          if (!floorMatch || !/^\d+\.\d+\.\d+$/.test(pinned)) {
+            console.error('Cannot compare the Theia pin ' + pinned + ' with the GLSP peer ' + declared + '.');
+            process.exit(1);
+          }
+          const floor = floorMatch.slice(1).map(Number);
+          const [major, minor, patch] = pinned.split('.').map(Number);
+          if (major === floor[0] && (minor > floor[1] || (minor === floor[1] && patch >= floor[2]))) {
+            console.log('@theia/core ' + pinned + ' satisfies ' + declared + ', so @theia/* stays at the pin.');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + pinned + '\n');
+            process.exit(0);
+          }
+          // Highest patch on the floor's minor that every pinned package publishes.
+          const names = JSON.parse(process.env.THEIA_NAMES);
+          const published = new Map(names.map((name) => [name, new Set([view(name, 'versions')].flat())]));
+          const candidates = [...published.get('@theia/core')]
+            .filter((version) => /^\d+\.\d+\.\d+$/.test(version))
+            .map((version) => version.split('.').map(Number))
+            .filter(([candidateMajor, candidateMinor, candidatePatch]) =>
+              candidateMajor === floor[0] && candidateMinor === floor[1] && candidatePatch >= floor[2])
+            .sort((left, right) => right[2] - left[2])
+            .map((parts) => parts.join('.'));
+          const target = candidates.find((version) => names.every((name) => published.get(name).has(version)));
+          if (!target) {
+            console.error('No ' + floor.slice(0, 2).join('.') + '.x release is published by every @theia/* package: ' + names.join(', '));
+            process.exit(1);
+          }
+          const rootManifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const overrides = { ...rootManifest.overrides };
+          // `@theia/electron` peers on one exact `electron` per release.
+          const moved = names.includes('@theia/electron') ? [...names, 'electron'] : names;
+          for (const name of moved) {
+            if (name in overrides) {
+              console.error('An existing override already names ' + name + '.');
+              process.exit(1);
+            }
+            overrides[name] = target;
+          }
+          if (overrides.electron) {
+            overrides.electron = view('@theia/electron@' + target, 'peerDependencies.electron');
+          }
+          rootManifest.overrides = overrides;
+          fs.writeFileSync('package.json', JSON.stringify(rootManifest, null, 2) + '\n');
+          console.log('GLSP ' + process.env.GLSP_VERSION + ' needs @theia/core ' + declared + ' and the pin is ' + pinned + '.');
+          console.log('Pinned ' + names.length + ' @theia/* packages to ' + target + (overrides.electron ? ' and electron to ' + overrides.electron : '') + '.');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + target + '\n');
+          NODE
+
       # With the lockfile in place npm replays it and ignores the override.
       # The nested trees go too, because they change what npm hoists. A runner
       # checks out clean, so that line only keeps a local reproduction honest.
@@ -365,11 +437,13 @@ jobs:
         env:
           REQUESTED: ${{ matrix.glsp }}
           RESOLVED: ${{ steps.resolve.outputs.version || 'unresolved' }}
+          THEIA: ${{ steps.theia.outputs.version || 'unresolved' }}
         run: |
           {
             echo "### GLSP $REQUESTED"
             echo "- requested: \`$REQUESTED\`"
             echo "- resolved: \`$RESOLVED\`"
+            echo "- @theia/*: \`$THEIA\`"
             echo "- node: \`$(node --version)\`, npm: \`$(npm --version)\`"
             # Read from the tree, so the line stays true when an override did
             # not apply.
