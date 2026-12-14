@@ -869,14 +869,14 @@ describe('planInitFiles with hosts', () => {
       const root = JSON.parse(contentOf(filesFor(['lsp']), 'package.json') ?? '{}') as { devDependencies: Record<string, string> };
       expect(root.devDependencies).toEqual({
          concurrently: '^9.0.0',
-         langium: '4.4.0',
+         langium: '4.5.0',
          'monaco-editor-core': '0.56.0',
          oxfmt: '0.71.0',
          oxlint: '1.82.0',
-         'vscode-jsonrpc': '9.0.3',
-         'vscode-languageserver': '10.1.2',
-         'vscode-languageserver-protocol': '3.18.4',
-         'vscode-languageserver-types': '3.18.4'
+         'vscode-jsonrpc': '10.0.2',
+         'vscode-languageserver': '11.0.2',
+         'vscode-languageserver-protocol': '3.18.7',
+         'vscode-languageserver-types': '3.18.6'
       });
    });
 
@@ -884,7 +884,7 @@ describe('planInitFiles with hosts', () => {
       const root = JSON.parse(contentOf(filesFor(['lsp'], ['vscode']), 'package.json') ?? '{}') as {
          devDependencies: Record<string, string>;
       };
-      expect(root.devDependencies['vscode-languageclient']).toBe('10.1.2');
+      expect(root.devDependencies['vscode-languageclient']).toBe('12.0.0');
    });
 
    it('keeps the client registration table keyed by the protocol ids, behind the names every host mounts', () => {
@@ -1357,6 +1357,7 @@ describe('planInitFiles with detected workspace facts', () => {
       oxlintConfig?: string;
       packageManagerNpm?: string;
       npmVersion?: string;
+      declaresVitestFrom41?: boolean;
    }): readonly InitFile[] =>
       planInitFiles(
          resolveInitComposition('Bookstore', undefined, ['lsp', 'data', 'glsp'], {
@@ -1442,6 +1443,12 @@ describe('planInitFiles with detected workspace facts', () => {
       expect(contentOf(files, 'server/README.md').includes('`vitest` is held below 4.1')).toBe(expected === '~4.0.18');
    });
 
+   it('lifts the hold in a workspace that already declares vitest from 4.1, whatever npm runs init', () => {
+      const files = plan({ declaresVitestFrom41: true, npmVersion: '10.9.3' });
+      expect(vitestOf(files)).toBe('^4.0.0');
+      expect(contentOf(files, 'server/README.md')).not.toContain('`vitest` is held below 4.1');
+   });
+
    it('inherits every option tsc reads case-insensitively, spelled in lowercase', () => {
       const files = planInitFiles(
          resolveInitComposition('MyLang', undefined, ['lsp'], {
@@ -1459,7 +1466,7 @@ describe('planInitFiles with detected workspace facts', () => {
 });
 
 describe('runInit --monorepo into a yo langium root', () => {
-   // The root `generator-langium` 4.4.0 writes, without its sources: an
+   // The root `generator-langium` 4.5.0 writes, without its sources: an
    // options-carrying `tsconfig.json` beside a solution `tsconfig.build.json`,
    // an enumerated `workspaces` list, and a `.gitignore` of its own.
    const ROOT = fileURLToPath(new URL('./fixtures/yo-langium-root/', import.meta.url));
@@ -1507,23 +1514,30 @@ describe('runInit --monorepo into a yo langium root', () => {
       expect(scaffold().output).toContain('    "packages/my-lang/protocol",\n    "packages/my-lang/server"\n');
    });
 
-   // The fixture's language package declares `langium ~4.4.0`, which an installed yo root holds at the top.
+   // The fixture's language package declares `langium ~4.5.0`, which an installed yo root holds at the top.
    it('names the exact pins the root has to declare to keep the shared copies at the top', () => {
       expect(scaffold().output).toContain(
          "package.json, so another member's version of one cannot displace the copy these packages share with the framework:\n" +
-            '    "langium": "4.4.0",\n' +
-            '    "vscode-jsonrpc": "9.0.3",\n' +
-            '    "vscode-languageserver": "10.1.2",\n' +
-            '    "vscode-languageserver-protocol": "3.18.4",\n' +
-            '    "vscode-languageserver-types": "3.18.4"\n'
+            '    "langium": "4.5.0",\n' +
+            '    "vscode-jsonrpc": "10.0.2",\n' +
+            '    "vscode-languageserver": "11.0.2",\n' +
+            '    "vscode-languageserver-protocol": "3.18.7",\n' +
+            '    "vscode-languageserver-types": "3.18.6"\n'
       );
+   });
+
+   it('shares the vitest the generator declares rather than holding a second one below it', () => {
+      const server = JSON.parse(scaffold().files.find(file => file.path === 'server/package.json')?.content ?? '{}') as {
+         devDependencies: Record<string, string>;
+      };
+      expect(server.devDependencies.vitest).toBe('^4.0.0');
    });
 
    it('adds the GLSP pins for the GLSP head, the protocol and client members’ included, but no range', () => {
       const { output } = scaffold(['lsp', 'glsp']);
       expect(output).toContain(
          '    "@eclipse-glsp/client": "2.8.0",\n    "@eclipse-glsp/graph": "2.8.0",\n    "@eclipse-glsp/protocol": "2.8.0",\n' +
-            '    "@eclipse-glsp/server": "2.8.0",\n    "langium": "4.4.0",\n'
+            '    "@eclipse-glsp/server": "2.8.0",\n    "langium": "4.5.0",\n'
       );
       expect(output).not.toContain('inversify');
    });

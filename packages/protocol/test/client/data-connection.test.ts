@@ -8168,6 +8168,10 @@ describe('DataSession opens interrupted at each await', () => {
                await panel.connected().catch(() => undefined);
             }
             await tick(5);
+            // An ended session closes on the server once its calls in flight settle.
+            if (interruption === 'the session end') {
+               await waitFor(() => of(wire.calls, 'closeSession').length === 1);
+            }
 
             const sessionHolds = !panel.isDisposed && serverUrisOf(panel).has(URI_A);
             expect({ sessionHolds, serverHolds: serverHolds(wire.calls, marks) }).toEqual({ sessionHolds, serverHolds: sessionHolds });

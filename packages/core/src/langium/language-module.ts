@@ -43,7 +43,6 @@ import {
    DefaultValidationContributionCollector,
    type ValidationContributionCollector
 } from './validation/validation-contribution-collector.js';
-import { HydraniumAstNodeLocator } from './workspace/ast-node-locator.js';
 import { type ServerModuleContext, type ServerSharedServices } from './module.js';
 
 /**
@@ -358,8 +357,7 @@ export function createServerLanguageModule(
          CommentProvider: services => new HydraniumCommentProvider(services)
       },
       workspace: {
-         AstNodeDescriptionProvider: services => new DefaultHydraniumAstNodeDescriptionProvider(services),
-         AstNodeLocator: () => new HydraniumAstNodeLocator()
+         AstNodeDescriptionProvider: services => new DefaultHydraniumAstNodeDescriptionProvider(services)
       },
       ast: {
          AstExtensionService: services => new DefaultAstExtensionService(services),
