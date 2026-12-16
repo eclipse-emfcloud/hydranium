@@ -19,7 +19,7 @@
     "test": "npm run --workspace packages/language test"
   },
   "devDependencies": {
-    "@types/node": "~20.19.43",
+    "@types/node": "~22.20.6",
     "shx": "~0.4.0",
     "typescript": "~5.9.3"
   },

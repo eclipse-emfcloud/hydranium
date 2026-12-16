@@ -40,7 +40,7 @@
     "typescript": "^7.0.2"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   },
   "theia": {
     "target": "browser",
