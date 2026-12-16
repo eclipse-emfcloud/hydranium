@@ -8,6 +8,7 @@
  ********************************************************************************/
 
 import { type AstNode, type AstReflection, DefaultHydrator, type HydrateContext, type LangiumCoreServices } from '@hydranium/langium';
+import { isReferenceProperty } from './serialization-util.js';
 
 /**
  * Restores the references Langium's `DefaultHydrator` loses when a worker
@@ -30,9 +31,9 @@ export class HydraniumHydrator extends DefaultHydrator {
    }
 
    protected override hydrateAstNode(node: Record<string, unknown>, context: HydrateContext): AstNode {
-      const { properties } = this.reflection.getTypeMetaData(String(node.$type));
+      const type = String(node.$type);
       for (const [name, value] of Object.entries(node)) {
-         if (properties[name]?.referenceType !== undefined) {
+         if (isReferenceProperty(this.reflection, type, name)) {
             (Array.isArray(value) ? value : [value])
                .filter(item => this.isDehydratedReference(item))
                .forEach(item => Object.assign(item, { ref: undefined }));
