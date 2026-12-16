@@ -401,9 +401,10 @@ export abstract class AbstractSerializer<
     * every wrapper that crosses the wire in an enriched projection.
     *
     * Emptiness is judged by {@link shouldSkipProperty} plus one
-    * reference-specific rule: a reference object with a blank `$refText` is
-    * an unset reference and counts as empty. The rule lives here rather than
-    * in {@link shouldSkipProperty} so regular property emission is unchanged.
+    * reference-specific rule: a property the grammar declares a reference,
+    * holding a blank `$refText`, is an unset reference and counts as empty.
+    * Plain data of that shape does not. The rule lives here rather than in
+    * {@link shouldSkipProperty} so regular property emission is unchanged.
     *
     * Works on both value shapes — Langium AST nodes and transfer-model
     * objects (plain string reference ids).
@@ -420,7 +421,11 @@ export abstract class AbstractSerializer<
             return false;
          }
          const propertyValue = generic[property];
-         if (isRefTextObject(propertyValue) && propertyValue.$refText.trim() === '') {
+         if (
+            isReferenceProperty(this.reflection, node.$type, property) &&
+            isRefTextObject(propertyValue) &&
+            propertyValue.$refText.trim() === ''
+         ) {
             return false;
          }
          return !this.shouldSkipProperty(node.$type, property, propertyValue);
