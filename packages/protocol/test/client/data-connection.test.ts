@@ -1267,9 +1267,11 @@ describe('DataConnection.sessions', () => {
       try {
          const panel = connection.createSession('panel', 'panel');
 
+         let closing: Promise<void> | undefined;
          await panel.withOpenDocument({ uri: URI_A }, () => {
-            void panel.closeDocument({ uri: URI_A });
+            closing = panel.closeDocument({ uri: URI_A });
          });
+         await closing;
 
          expect(of(calls, 'close').map(call => call.uri)).toEqual([URI_A]);
       } finally {

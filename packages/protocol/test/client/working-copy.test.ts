@@ -775,6 +775,10 @@ describe('WorkingCopy under a fault at each await of its open', () => {
             await waitFor(() => serving.opens.size === 0, { message: 'the server holds an open no copy follows' });
             expect(copy.snapshot).toBeUndefined();
          }
+         if (fault === 'the copy closes') {
+            // The close the fault began, so its answer is not still on the way when the harness is disposed.
+            await copy.close();
+         }
          return caught;
       });
 
