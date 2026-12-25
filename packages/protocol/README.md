@@ -25,9 +25,9 @@ never depends on `@hydranium/core`, which carries the Langium runtime.
 npm install @hydranium/protocol vscode-jsonrpc
 ```
 
-| Peer             | Range    |
-| ---------------- | -------- |
-| `vscode-jsonrpc` | `^9.0.3` |
+| Peer             | Range     |
+| ---------------- | --------- |
+| `vscode-jsonrpc` | `^10.0.2` |
 
 ## The RPC pattern
 

@@ -528,7 +528,7 @@ export class DefaultHydraniumDocumentUpdateHandler extends DefaultDocumentUpdate
                return;
             }
             const detail = describeErrorWithStack(err);
-            this.logger.error(`Workspace initialization failed. Could not perform document update. ${detail}`);
+            this.logger.error(`Could not perform document update: ${detail}`);
          });
    }
 }

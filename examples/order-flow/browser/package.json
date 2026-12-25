@@ -44,9 +44,9 @@
     "inversify": "^6.1.3",
     "monaco-editor-core": "0.56.0",
     "reflect-metadata": "~0.2.2",
-    "vscode-jsonrpc": "9.0.3",
-    "vscode-languageserver": "10.1.2",
-    "vscode-languageserver-protocol": "3.18.4"
+    "vscode-jsonrpc": "10.0.2",
+    "vscode-languageserver": "11.0.2",
+    "vscode-languageserver-protocol": "3.18.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",
@@ -54,7 +54,7 @@
     "typescript": "^7.0.2"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   },
   "//generate": "The seed is committed, and `build` regenerates it from `examples/order-flow/workspace` before anything compiles, so the browser host cannot open models that have drifted from the ones the VS Code and Theia hosts open. That directory is NOT an npm workspace, so turbo cannot infer it as an input — see this package's `turbo.json`, without which a workspace edit replays a stale cached bundle.",
   "//monaco-editor-core": "CORE, not `monaco-editor`, which is core plus eighty bundled language definitions — a page whose entire subject is that its language comes from a server should ship none of them. Core's `module` entry is `editor.main.js` = `editor.all.js` (every editor contribution: suggest widget, hover controller, `documentSemanticTokens`) plus the standalone quick-access commands: one supported specifier, same API surface, no grammars. It costs exactly two things, both in `src/page/`: `monaco-editor-worker.ts` assembles the `editor.worker.js` entry the wrapper package would have shipped, and `monaco-editor-core-worker.d.ts` declares it, since core's `typings` covers the editor API alone. Trying to reach the same place from `monaco-editor` does not work cleanly — `features/register.all.js` omits `coreCommands`, `suggestController` and `documentSemanticTokens`, so composing it takes about ten deep-internal specifiers no export map declares. Measured on 0.56, the page bundle unminified is about 1.7 MB smaller on core than on `monaco-editor`. Deliberately NOT `monaco-languageclient`: `MonacoLspClient` in `@hydranium/client-browser` is the whole cost of that decision.",

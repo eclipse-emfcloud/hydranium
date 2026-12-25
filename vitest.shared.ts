@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { configDefaults, defineConfig, type UserConfigExport } from 'vitest/config';
 
-// `vscode-jsonrpc` 9 exports `./browser` under the `browser` condition alone, so
+// `vscode-jsonrpc` exports `./browser` under the `browser` condition alone, so
 // a Node test of a browser transport reaches it by path. A `browser` resolve
 // condition instead breaks Langium's test helpers' imports from `vscode-languageserver`.
 //

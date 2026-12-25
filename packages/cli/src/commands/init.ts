@@ -188,6 +188,8 @@ export interface InitWorkspacePlacement {
    readonly packageManagerNpm?: string;
    /** The npm running `init`, when known. npm does not enforce `packageManager`, so a declaration alone cannot lift `vitest`. */
    readonly npmVersion?: string;
+   /** Whether the root or a member already declares `vitest` from 4.1, which lifts the scaffold's hold below it. */
+   readonly declaresVitestFrom41?: boolean;
 }
 
 /**
@@ -567,7 +569,8 @@ export function resolveInitPackaging(targetDir: string, options: InitPackagingOp
          eslintConfig: detection.eslintConfig,
          oxlintConfig: detection.oxlintConfig,
          packageManagerNpm: detection.packageManagerNpm,
-         npmVersion: options.npmVersion ?? parseNpmVersion(process.env.npm_config_user_agent)
+         npmVersion: options.npmVersion ?? parseNpmVersion(process.env.npm_config_user_agent),
+         declaresVitestFrom41: detection.declaresVitestFrom41
       }
    };
 }
@@ -583,7 +586,6 @@ export function resolveInitPackaging(targetDir: string, options: InitPackagingOp
 function formatScaffold(targetDir: string, files: readonly InitFile[], write: (line: string) => void): void {
    let reason: string | undefined;
    try {
-      // Not `findPackageJSON`: Node 22.13, which `engines` admits, lacks it.
       const manifestPath = createRequire(import.meta.url).resolve('oxfmt/package.json');
       const bin = (JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as { bin: Record<string, string> }).bin.oxfmt;
       const args = [path.join(path.dirname(manifestPath), bin), ...files.map(file => file.path)];

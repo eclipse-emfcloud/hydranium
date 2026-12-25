@@ -61,7 +61,7 @@ export interface PostMessageChannel {
  * The connection is NOT built here, and that omission is the point:
  * `createMessageConnection`'s message queue needs a vscode-jsonrpc runtime
  * abstraction layer, and only the `/node` and `/browser` entrypoints install
- * one. vscode-jsonrpc 9's package ROOT resolves to the RAL-less common API and
+ * one. vscode-jsonrpc's package ROOT resolves to the RAL-less common API and
  * throws `No runtime abstraction layer installed` on the first message. Only
  * the host knows which side it is on, so the host imports the matching entry
  * (`/browser` in a webview, `/node` in an extension host) and builds the

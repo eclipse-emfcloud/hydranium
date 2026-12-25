@@ -71,7 +71,7 @@ function makeStubServices(
       // `checksBefore`/`checksAfter` are iterated by Langium's DefaultDocumentValidator;
       // the stub must expose them as empty arrays or the for-of throws
       // "checksBefore is not iterable" (caught + logged by Langium as a validation error).
-      validation: { ValidationRegistry: { getChecks: () => [], checksBefore: [], checksAfter: [] } },
+      validation: { ValidationRegistry: { getChecks: () => [], getCheckArray: () => [], checksBefore: [], checksAfter: [] } },
       LanguageMetaData: { languageId: 'test' }
    } as unknown as LangiumCoreServices & { shared: { Tracer: Tracer } };
 }

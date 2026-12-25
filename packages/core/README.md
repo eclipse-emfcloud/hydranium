@@ -26,9 +26,9 @@ npm install @hydranium/core
 | `@hydranium/langium`                 | `^1.0.0-next`      |
 | `@hydranium/protocol`                | `^1.0.0-next`      |
 | `@playwright/test`                   | `^1.40.0`          |
-| `vscode-jsonrpc`                     | `^9.0.3`           |
-| `vscode-languageserver`              | `~10.1.2`          |
-| `vscode-languageserver-protocol`     | `>=3.18.4 <3.18.5` |
+| `vscode-jsonrpc`                     | `^10.0.2`          |
+| `vscode-languageserver`              | `~11.0.2`          |
+| `vscode-languageserver-protocol`     | `>=3.18.7 <3.18.8` |
 | `vscode-languageserver-textdocument` | `^1.0.12`          |
 | `vscode-languageserver-types`        | `^3.18.0`          |
 

@@ -34,8 +34,8 @@ npm install @hydranium/client-browser
 | -------------------------------- | ------------------ |
 | `@hydranium/protocol`            | `^1.0.0-next`      |
 | `monaco-editor-core`             | `>=0.56.0 <1.0.0`  |
-| `vscode-jsonrpc`                 | `^9.0.3`           |
-| `vscode-languageserver-protocol` | `>=3.18.4 <3.18.5` |
+| `vscode-jsonrpc`                 | `^10.0.2`          |
+| `vscode-languageserver-protocol` | `>=3.18.7 <3.18.8` |
 
 `monaco-editor-core` is optional; only `./monaco` needs it.
 
