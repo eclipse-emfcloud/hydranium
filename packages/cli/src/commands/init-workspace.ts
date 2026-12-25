@@ -436,8 +436,8 @@ export function workspaceDeclaresVitestFrom41(rootDir: string, workspaces: reado
 }
 
 /**
- * Whether a `vitest` range starts at 4.1 or later.
- * shortcut: reads the first version of the range, so `>=4.0 <4.1 || ^4.2` counts as 4.0; read every comparator if such ranges turn up.
+ * Whether a `vitest` range starts at 4.1 or later. Reads only the first
+ * version of the range, so `>=4.0 <4.1 || ^4.2` counts as 4.0.
  */
 function startsFromVitest41(range: string): boolean {
    const match = /^\s*(?:[~^=]|>=)?\s*v?(\d+)\.(\d+)/.exec(range);
