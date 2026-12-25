@@ -8,6 +8,7 @@
  ********************************************************************************/
 
 export * from './abstract-serializer.js';
+export * from './hydranium-hydrator.js';
 export * from './json-serializer.js';
 export * from './serialization-util.js';
 export * from './serializer.js';

@@ -204,7 +204,10 @@ describe('AbstractSerializer base dispatch', () => {
          // undefined, empty array, and blank-$refText reference all count as empty —
          // the wrapper keeps its collapsed single-id form.
          const serializer = buildJson(JsonSerializer, {
-            reflection: makeFakeReflection({ Outer: {}, RefWrap: { value: {}, unset: {}, list: {}, blankRef: {} } }),
+            reflection: makeFakeReflection({
+               Outer: {},
+               RefWrap: { value: {}, unset: {}, list: {}, blankRef: { referenceType: 'Target' } }
+            }),
             propertyOrder: new Map([
                ['Outer', ['link']],
                ['RefWrap', ['value', 'unset', 'list', 'blankRef']]
@@ -216,6 +219,23 @@ describe('AbstractSerializer base dispatch', () => {
             link: { $type: 'RefWrap', value: 'targetId', unset: undefined, list: [], blankRef: { $refText: '' } }
          };
          expect(await serializer.serializeAst(node as never)).toBe('{\n  "link": { "$ref": "targetId" }\n}');
+      });
+
+      it('keeps a wrapper whose data property holds a blank $refText object as a normal node', async () => {
+         // Only a property the grammar declares a reference counts a blank
+         // `$refText` as empty. Plain data of that shape vetoes the collapse.
+         const serializer = buildJson(JsonSerializer, {
+            reflection: makeFakeReflection({ Outer: {}, RefWrap: { value: {}, data: {} } }),
+            propertyOrder: new Map([
+               ['Outer', ['link']],
+               ['RefWrap', ['value', 'data']]
+            ]),
+            referenceWrapperTypes: new Map([['RefWrap', 'value']])
+         });
+         const node = { $type: 'Outer', link: { $type: 'RefWrap', value: 'targetId', data: { $refText: '' } } };
+         expect(await serializer.serializeAst(node as never)).toBe(
+            '{\n  "link": {\n    "value": "targetId",\n    "data": {"$refText":""}\n  }\n}'
+         );
       });
 
       it('collapses a wrapper carrying synthesized (undeclared) companion fields', async () => {

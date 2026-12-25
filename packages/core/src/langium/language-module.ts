@@ -30,6 +30,7 @@ import { DefaultHydraniumScopeProvider, type HydraniumScopeProvider } from './sc
 import { DefaultReferenceBuilder, type ReferenceBuilder } from './scope/reference-builder.js';
 import { type ScopeExtensionContribution } from './scope/scope-extension-contribution.js';
 import { DefaultScopeExtensionService, type ScopeExtensionService } from './scope/scope-extension-service.js';
+import { HydraniumHydrator } from './serialization/hydranium-hydrator.js';
 import { type Serializer } from './serialization/serializer.js';
 import { type TriviaContribution } from './trivia/trivia-contribution.js';
 import { type TriviaService, DefaultTriviaService } from './trivia/trivia-service.js';
@@ -366,7 +367,8 @@ export function createServerLanguageModule(
          extensions: {}
       },
       serializer: {
-         Serializer: () => new UnboundSerializer()
+         Serializer: () => new UnboundSerializer(),
+         Hydrator: services => new HydraniumHydrator(services)
       },
       // Bound with a sub-key per preserver so an adopter can replace one and
       // keep the other. Adopters MUST avoid these two keys for their own
