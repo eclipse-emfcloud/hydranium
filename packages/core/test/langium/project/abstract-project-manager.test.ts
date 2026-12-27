@@ -90,6 +90,8 @@ interface Stubs {
    activeBuild?: Promise<void>;
    /** What each `update` call rejects with, in turn. One past the end resolves. */
    updateErrors: unknown[];
+   /** The URI strings each document refers to, as the reference index holds them, by URI string. */
+   references: Map<string, string[]>;
    /** Each document's state where it is not `Validated`, by URI string. */
    states: Map<string, DocumentState>;
    /** Deliver `uri`'s `Validated` phase without linking it, as a build that only validates does. */
@@ -128,7 +130,7 @@ function makeStubs(knownDocuments: URI[] = []): Stubs {
       getDocument: (uri: URI) =>
          docs.find(known => known.toString() === uri.toString()) ? fakeDocument(uri, stubs.states.get(uri.toString())) : undefined,
       get all() {
-         return docs.map(fakeDocument);
+         return docs.map(uri => fakeDocument(uri, stubs.states.get(uri.toString())));
       }
    } as unknown as LangiumDocuments;
 
@@ -240,6 +242,7 @@ function makeStubs(knownDocuments: URI[] = []): Stubs {
       resets: [],
       updates: 0,
       updateErrors: [],
+      references: new Map(),
       states: new Map(),
       validateOnly: uri => deliveredListeners.forEach(listener => listener(fakeDocument(uri))),
       linkOnly: uri => linkedListeners.forEach(listener => listener(fakeDocument(uri))),
@@ -278,6 +281,10 @@ class TestProjectManager extends AbstractProjectManager {
             FileSystemProvider: stubs.fileSystemProvider,
             LangiumDocuments: stubs.langiumDocuments,
             DocumentBuilder: stubs.documentBuilder,
+            IndexManager: {
+               isAffected: (document: LangiumDocument, changed: Set<string>) =>
+                  (stubs.references.get(document.uri.toString()) ?? []).some(target => changed.has(target))
+            },
             WorkspaceManager: stubs.workspaceManager,
             WorkspaceLock: lock
          }
@@ -1744,6 +1751,21 @@ describe('AbstractProjectManager with deferMemberRelink', () => {
 
       expect(stubs.updates).toBe(1);
       expect(log).toEqual(['started Element1.a,Element2.a,Element1.a', 'finished completed=true']);
+   });
+
+   it('relinks in the follow-up the documents that refer to a member, or that no build has indexed yet', async () => {
+      const { stubs, mgr } = await setup();
+      const [referring, unindexed, unrelated] = ['referring', 'unindexed', 'unrelated'].map(name => URI.parse(`file:///other/${name}.a`));
+      stubs.knownDocuments.push(referring, unindexed, unrelated);
+      stubs.references.set(referring.toString(), [URI_MEMBER_A1.toString()]);
+      stubs.references.set(unrelated.toString(), [URI_MEMBER_B1.toString()]);
+
+      await changeInWrite(stubs, mgr, URI_DESCRIPTOR_A, 'A@1', 'A-renamed');
+      stubs.states.set(unindexed.toString(), DocumentState.Linked);
+      await mgr.memberRelinkSettled();
+
+      const relinked = stubs.resets.filter(reset => reset.startsWith(`${DocumentState.ComputedScopes}:`));
+      expect(relinked).toEqual([referring, unindexed].map(uri => `${DocumentState.ComputedScopes}:${uri.toString()}`));
    });
 
    it('stops tracking the members a completed follow-up build took, although no Linked listener saw them', async () => {

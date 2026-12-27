@@ -68,6 +68,10 @@ export interface ProjectManagerOptions extends LogNameOptions {
     * relink. The follow-up is queued behind every write, so while writes keep
     * arriving, the members keep the links they had until the writes pause.
     *
+    * That build also relinks every document that refers to a member it
+    * relinks, so a change to a widely used project can relink most of the
+    * workspace.
+    *
     * A test or a teardown awaits {@link ProjectManager.memberRelinkSettled}
     * after a project change, or the relink runs against a workspace already
     * removed.
@@ -1170,6 +1174,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * in `resets`, and those already at their last phase, are reset first by a
     * {@link ProjectChangeEvent} that carries only them, so the workspace
     * manager's `onProjectsChanged` resets them as it does without the option.
+    * The documents that refer to those are relinked too, since a build may
+    * have linked them to a member's index entry from before the change.
     * An `update` with no URIs builds what is left below `Validated`, and
     * Langium relinks every document with a linking error too, without
     * reporting the members to `onUpdate` listeners as changed.
@@ -1230,6 +1236,16 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
          if (reset.length > 0) {
             reset.forEach(uri => this.linkedMembers.delete(uri.toString()));
             this.emit({ added: [], updated: [], removed: [], affectedDocuments: reset });
+            const resetKeys = new Set(reset.map(uri => uri.toString()));
+            for (const document of this.langiumDocuments.all) {
+               // One linked but not yet indexed has no references to look up, so it counts as affected.
+               if (
+                  document.state > DocumentState.ComputedScopes &&
+                  (document.state < DocumentState.IndexedReferences || this.services.workspace.IndexManager.isAffected(document, resetKeys))
+               ) {
+                  this.documentBuilder.resetToState(document, DocumentState.ComputedScopes);
+               }
+            }
          }
          this.documentBuilder.markNextReason(HYDRANIUM_BUILD_REASONS.memberRelink);
          await this.documentBuilder.update([], [], token);

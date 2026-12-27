@@ -376,6 +376,40 @@ describe('order-flow projects after a descriptor change', () => {
       expect(fieldNamed(refund, 'price').type.declared?.ref).toBeUndefined();
    });
 
+   it('does not keep a link an update made to a declaration whose relink it defers', async () => {
+      const { harness, workspace, dispose } = await makeScratchWorkspaceHarness(
+         scratch => {
+            scratch.write('commerce-core/nested/price.domain', 'public valuetype Price {\n   amount: Number\n}\n');
+         },
+         {
+            extraSharedModules: [
+               {
+                  workspace: {
+                     ProjectManager: (services: OrderFlowSharedServices) =>
+                        new OrderFlowProjectManager(services, { deferMemberRelink: true })
+                  }
+               }
+            ]
+         }
+      );
+      onTestFinished(() => dispose());
+      const { DocumentBuilder, LangiumDocuments, ProjectManager } = harness.shared.workspace;
+      const nestedUri = URI.file(workspace.write('commerce-core/nested/nested.domain', 'project nested\n'));
+      const refundsUri = URI.file(
+         workspace.write('refunds/refunds.domain', 'project refunds requires commerce-core\n\nentity Refund {\n   price: Price\n}\n')
+      );
+      const priceTypeName = (): string | undefined => {
+         const model = LangiumDocuments.getDocument(refundsUri)!.parseResult.value as DomainModel;
+         return fieldNamed(entityNamed(model, 'Refund'), 'price').type.declared?.ref?.name;
+      };
+
+      await DocumentBuilder.update([nestedUri, refundsUri], []);
+      expect(priceTypeName(), 'the update did not defer the relink of `Price`').toBe('Price');
+      await ProjectManager.memberRelinkSettled();
+
+      expect(priceTypeName()).toBeUndefined();
+   });
+
    it('registers a descriptor created by an update in that update', async () => {
       const { harness, workspace, dispose } = await makeScratchWorkspaceHarness();
       onTestFinished(() => dispose());
