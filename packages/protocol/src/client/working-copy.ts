@@ -120,6 +120,13 @@ export interface WorkingCopyOpen<TTransfer extends TransferElement> {
       readonly dropped?: { readonly kept: TTransfer; readonly seen: TTransfer };
       /** The snapshot's root the base was made on with the write out's edits over it, absent when the snapshot held them. */
       readonly onto?: TTransfer;
+      /**
+       * The root the edits were made on and the number of the write before
+       * them, which failed with nothing to show whether it landed. A read
+       * before their write tells, and they are measured on this root if it
+       * did, so a revert of it is written.
+       */
+      readonly ifLanded?: { readonly model: TTransfer; readonly write: number };
    };
    /** Edits of the write in flight, in edit order. */
    sending: WorkingCopyOpen<TTransfer>['queued'];
@@ -801,19 +808,20 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       let own = false;
       let sent = false;
       let outcomes: (WorkingCopyEditOutcome | Promise<never>)[] = [];
+      const measured = base?.ifLanded ? await this.baseOnLanding(open, base, base.ifLanded) : base;
       open.snapshotRequests++;
-      if (base) {
+      if (measured) {
          try {
             // The server keeps the other client's value of a field a lost edit
             // wrote, so an edit of it conflicts, a revert included.
-            const lost = writesDropped(batch, base.dropped, this.replayOptions);
+            const lost = writesDropped(batch, measured.dropped, this.replayOptions);
             const written = batch.filter((_, index) => !lost[index]);
-            const roots = written.reduce((made, edit) => [...made, edit.change(made[made.length - 1])], [base.model]);
+            const roots = written.reduce((made, edit) => [...made, edit.change(made[made.length - 1])], [measured.model]);
             let writtenOutcomes: (WorkingCopyEditOutcome | Promise<never>)[] = written.map(() => ({ status: 'unchanged' }));
             // Written anyway, a batch that changes nothing would make the text dirty.
-            if (compare(base.model, roots[written.length]).length > 0) {
+            if (compare(measured.model, roots[written.length]).length > 0) {
                sent = true;
-               const reconciled = await this.reconcile(open, base, roots[written.length], true);
+               const reconciled = await this.reconcile(open, measured, roots[written.length], true);
                answer = reconciled.answer;
                own = reconciled.own === true;
                writtenOutcomes = writtenOutcomes.map(() => this.toEditOutcome(reconciled.outcome));
@@ -835,6 +843,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       // A document that shows the write landed: its held echo, or another
       // client's update taken meanwhile that holds it.
       const landed = open.echo ?? (this.holdsSending(open, open.snapshot) ? open.snapshot : undefined);
+      const write = open.sendingWrite;
       open.sending = [];
       open.sendingWrite = undefined;
       open.lastWrite = undefined;
@@ -850,8 +859,10 @@ export class WorkingCopy<TTransfer extends TransferElement> {
             open.base = { ...open.base, baseVersion: landed.model.version, epoch: landed.epoch, onto: undefined, unconfirmed: true };
          } else if (failed && open.base.onto) {
             // Made on the root the base was, without this batch's edits, so a
-            // foreign edit of a field they set since conflicts.
-            open.base = { model: open.base.onto, baseVersion: open.base.baseVersion, epoch: open.base.epoch, unconfirmed: true };
+            // foreign edit of a field they set since conflicts. Sent, the
+            // write may have landed, which a read before theirs tells.
+            const ifLanded = write === undefined ? undefined : { model: open.base.model, write };
+            open.base = { model: open.base.onto, baseVersion: open.base.baseVersion, epoch: open.base.epoch, unconfirmed: true, ifLanded };
          } else if (open.base.onto && outcomes.some(isDropped)) {
             // Dropped in part over a foreign edit, so reconciled against it,
             // and measured with only the edits that were not dropped, so an
@@ -887,6 +898,28 @@ export class WorkingCopy<TTransfer extends TransferElement> {
          this.changeEmitter.fire({ reason: own && open.snapshot === answer ? 'written' : 'changed' });
       }
       batch.forEach(settle);
+   }
+
+   /**
+    * `base` measured on the root with the failed write it waits on when a read
+    * shows that write landed, and on the root before it otherwise, as when
+    * the read fails.
+    */
+   protected async baseOnLanding(
+      open: WorkingCopyOpen<TTransfer>,
+      base: NonNullable<WorkingCopyOpen<TTransfer>['base']>,
+      ifLanded: NonNullable<NonNullable<WorkingCopyOpen<TTransfer>['base']>['ifLanded']>
+   ): Promise<NonNullable<WorkingCopyOpen<TTransfer>['base']>> {
+      const before = { ...base, ifLanded: undefined };
+      const read = await this.session
+         .connected()
+         .then(connection => connection.getModelDocument({ uri: this.uri, includeDiagnostics: true }))
+         .catch(() => undefined);
+      const held = read && heldWriteOf(read, this.session.clientId);
+      if (open !== this.current || !read?.model || read.epoch !== base.epoch || held === undefined || held < ifLanded.write) {
+         return before;
+      }
+      return { model: ifLanded.model, baseVersion: read.model.version, epoch: read.epoch, unconfirmed: true };
    }
 
    /**

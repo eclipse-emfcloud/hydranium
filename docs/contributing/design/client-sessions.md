@@ -382,10 +382,11 @@ input it has not committed yet. A form that mirrors the root then takes a
 `written` root as its own edit. Comparing the root with the edit instead fails
 where the server computes values. A write that fails makes the edits queued
 behind it reconcile against the root before it. Once its echo or another
-client's update shows that it landed, they reconcile against the root they were
-made on, which holds it, so a revert of it is written. A field another client
-wrote meanwhile conflicts. So does a field whose value the server normalized,
-since nothing such a document carries tells the two apart.
+client's update shows that it landed, or with neither a read before their write
+does, they reconcile against the root they were made on, which holds it, so a
+revert of it is written. A field another client wrote meanwhile conflicts. So
+does a field whose value the server normalized, since nothing such a document
+carries tells the two apart.
 
 **An ended open stays ended.** A close, a deletion, a restore that could not
 open the document again, a failed second read of the open, a read that finds

@@ -1205,6 +1205,50 @@ describe('WorkingCopy', () => {
       });
    });
 
+   it('writes a revert queued behind a write whose answer is lost when nothing showed it landed', async () => {
+      const { server, session, events } = makeCopyHarness();
+      const copy = new HeldCopy(session, events, URI_A);
+      await copy.open();
+      const answered = new Deferred<void>();
+      server.answerGate = answered.promise;
+      // The write lands without an echo of its own.
+      const push = server.push.bind(server);
+      server.push = (document, sourceClientId) =>
+         sourceClientId === session.clientId ? Promise.resolve() : push(document, sourceClientId);
+      const first = copy.edit(root => ({ ...root, name: 'one' }));
+      await waitFor(() => server.root.name === 'one');
+      server.answerGate = undefined;
+      const queued = copy.edit(root => ({ ...root, name: 'initial' }));
+
+      answered.reject(new Error('answer lost'));
+
+      await expect(first).rejects.toThrow('answer lost');
+      expect(await queued).toEqual({ status: 'applied' });
+      expect({ server: server.root.name, copy: copy.root?.name }).toEqual({ server: 'initial', copy: 'initial' });
+   });
+
+   it('measures a revert queued behind a write whose answer is lost on the root before it when the read that tells fails', async () => {
+      const { server, session, events } = makeCopyHarness();
+      const copy = new HeldCopy(session, events, URI_A);
+      await copy.open();
+      const answered = new Deferred<void>();
+      server.answerGate = answered.promise;
+      const push = server.push.bind(server);
+      server.push = (document, sourceClientId) =>
+         sourceClientId === session.clientId ? Promise.resolve() : push(document, sourceClientId);
+      const first = copy.edit(root => ({ ...root, name: 'one' }));
+      await waitFor(() => server.root.name === 'one');
+      server.answerGate = undefined;
+      const queued = copy.edit(root => ({ ...root, name: 'initial' }));
+      server.failRead = new Error('read lost');
+
+      answered.reject(new Error('answer lost'));
+
+      await expect(first).rejects.toThrow('answer lost');
+      expect(await queued).toEqual({ status: 'unchanged' });
+      expect(server.root.name).toBe('one');
+   });
+
    it('writes an edit of the same field queued behind a write whose answer is lost after its echo showed it landed', async () => {
       const { server, session, events } = makeCopyHarness();
       const copy = new HeldCopy(session, events, URI_A);
