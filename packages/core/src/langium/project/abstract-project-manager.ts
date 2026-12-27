@@ -758,6 +758,15 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
          const previousProjectId = this.projectByDescriptor.get(uriStr);
          const previousProject = previousProjectId ? this.projects.get(previousProjectId) : undefined;
          let newProject: TProject | undefined;
+         // A parse may ask for a membership, which a change before this update
+         // or a removal earlier in it left stale.
+         this.membershipCache.clear();
+         this.orFallback(
+            'invalidateMembershipCache',
+            () => 'Failed to drop the memoized memberships',
+            undefined,
+            () => this.invalidateMembershipCache()
+         );
          try {
             newProject = await this.loadDescriptor(uri);
          } catch (error: unknown) {
@@ -1020,9 +1029,15 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
          if (excludedUris.has(uriStr)) {
             continue;
          }
-         const owning = this.getProject(document.uri);
-         // A membership that threw is not memoized.
-         if (owning ? affectedProjectIds.has(owning.id) : !this.membershipCache.has(uriStr)) {
+         // `null` when the membership throws, since the document may belong
+         // to an affected project.
+         const owning = this.orFallback<TProject | undefined | null>(
+            'computeProject',
+            () => `Failed to find the ${this.conceptName()} of ${uriStr}, so it is relinked`,
+            null,
+            () => this.getProject(document.uri)
+         );
+         if (owning === null || (owning && affectedProjectIds.has(owning.id))) {
             result.push(document.uri);
          }
       }
@@ -1296,21 +1311,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       if (this.membershipCache.has(targetStr)) {
          return this.membershipCache.get(targetStr);
       }
-      let computed = false;
-      const result = this.orFallback(
-         'computeProject',
-         () => `Failed to find the ${this.conceptName()} of ${targetStr}, so it belongs to none this time`,
-         undefined,
-         () => {
-            const project = this.computeProject(target);
-            computed = true;
-            return project;
-         }
-      );
-      // A throw is not memoized, so the next call asks again.
-      if (computed) {
-         this.membershipCache.set(targetStr, result);
-      }
+      const result = this.computeProject(target);
+      this.membershipCache.set(targetStr, result);
       return result;
    }
 
@@ -1323,8 +1325,9 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * collapses the repeated per-description / per-node calls to one per URI per rebuild.
     * Subclasses that additionally need O(1) per unique URI can maintain a reverse index.
     *
-    * A throw is logged, and `target` belongs to no project, but an update
-    * still relinks it.
+    * A throw reaches the caller of {@link getProject} and is not memoized,
+    * so a reference it resolves fails to link rather than see every project.
+    * An update logs it and relinks `target`.
     */
    protected computeProject(target: URI): TProject | undefined {
       // Direct hit on a descriptor URI is the owning project itself.

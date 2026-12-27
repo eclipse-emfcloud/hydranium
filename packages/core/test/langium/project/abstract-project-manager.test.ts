@@ -2275,6 +2275,31 @@ describe('AbstractProjectManager with a hook that throws', () => {
       expect(mgr.getProject(URI_MEMBER_B1)?.id).toBe('B@1');
    });
 
+   it('gives a later descriptor of the same update no membership of a project the update removed', async () => {
+      class RecordingManager extends FailingProjectManager {
+         readonly seen: Array<string | undefined> = [];
+         protected override async parseProjectDescriptor(uri: URI): Promise<Project | undefined> {
+            if (uri.toString() === URI_DESCRIPTOR_B.toString()) {
+               this.seen.push(this.getProject(URI_MEMBER_A1)?.id);
+            }
+            return super.parseProjectDescriptor(uri);
+         }
+      }
+      const stubs = makeStubs([URI_DESCRIPTOR_A, URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1]);
+      const mgr = new RecordingManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.descriptors.set(URI_DESCRIPTOR_B.toString(), { id: 'B@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A, URI_DESCRIPTOR_B];
+      await mgr.discoverProjects([]);
+      expect(mgr.getProject(URI_MEMBER_A1)?.id).toBe('A@1');
+      mgr.descriptors.delete(URI_DESCRIPTOR_A.toString());
+      mgr.seen.length = 0;
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A, URI_DESCRIPTOR_B], []);
+
+      expect(mgr.seen).toEqual([undefined]);
+   });
+
    it('drops a membership a descriptor asked for as it failed to parse', async () => {
       const { stubs, mgr } = await setup();
       mgr.askedOnParse = URI_MEMBER_A1;
@@ -2393,10 +2418,10 @@ describe('AbstractProjectManager with a hook that throws', () => {
       expect(mgr.events.map(event => event.removed.map(entry => entry.id))).toEqual([['A@1']]);
    });
 
-   it('asks again for a membership whose computation threw', async () => {
+   it('lets a membership that throws reach the caller, and asks again next time', async () => {
       const { mgr } = await setup();
       mgr.failing = 'computeProject';
-      expect(mgr.getProject(URI_MEMBER_A1)).toBeUndefined();
+      expect(() => mgr.getProject(URI_MEMBER_A1)).toThrow('computeProject failed');
       mgr.failing = undefined;
 
       expect(mgr.getProject(URI_MEMBER_A1)?.id).toBe('A@1');
@@ -2409,7 +2434,6 @@ describe('AbstractProjectManager with a hook that throws', () => {
 
       await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
 
-      expect(mgr.getProject(URI_MEMBER_A1)).toBeUndefined();
       expect(mgr.events.map(event => event.updated)).toEqual([['A@1']]);
       expect(mgr.events[0].affectedDocuments.map(uri => uri.toString())).toContain(URI_MEMBER_A1.toString());
       expect(errors(stubs)).toEqual([expect.stringContaining('computeProject failed')]);

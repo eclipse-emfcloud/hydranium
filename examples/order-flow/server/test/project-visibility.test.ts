@@ -212,6 +212,39 @@ describe('order-flow visibility of public declarations across the project bounda
       expect(stamp.type.declared?.error?.message).toContain('AuditStamp');
    });
 
+   it('fails the scope of a reference whose membership throws, rather than widen it to every project', async () => {
+      class ThrowingMembership extends OrderFlowProjectManager {
+         failing = false;
+         protected override computeProject(target: URI) {
+            if (this.failing && target.path.endsWith('/orders/audit-leak.domain')) {
+               throw new Error('computeProject failed');
+            }
+            return super.computeProject(target);
+         }
+         /** Fail from now on, with no membership memoized. */
+         fail(): void {
+            this.failing = true;
+            this.invalidateMembershipCache();
+         }
+      }
+      const { harness, workspace, dispose } = await makeScratchWorkspaceHarness(undefined, {
+         extraSharedModules: [{ workspace: { ProjectManager: (services: OrderFlowSharedServices) => new ThrowingMembership(services) } }]
+      });
+      onTestFinished(() => dispose());
+      const projects = harness.shared.workspace.ProjectManager;
+      if (!(projects instanceof ThrowingMembership)) {
+         throw new Error('The module override did not bind the project manager');
+      }
+      const leak = harness.shared.workspace.LangiumDocuments.getDocument(URI.file(workspace.resolve('orders/audit-leak.domain')));
+      const shipmentLog = entityNamed(leak?.parseResult.value as DomainModel, 'ShipmentLog');
+      const stamp = fieldNamed(shipmentLog, 'stamp');
+      expect(typeCandidates(harness, stamp)).not.toContain('AuditStamp');
+
+      projects.fail();
+
+      expect(() => typeCandidates(harness, stamp)).toThrow('computeProject failed');
+   });
+
    it('keeps the unmarked declaration out of the candidate set completion would show', async () => {
       const harness = await makeWorkspaceHarness();
       const shipmentLog = entityNamed(documentFor<DomainModel>(harness, 'orders/audit-leak.domain').parseResult.value, 'ShipmentLog');
