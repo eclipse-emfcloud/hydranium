@@ -150,6 +150,13 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
    protected readonly descriptorDirectories = new Map<string, URI>();
 
    /**
+    * How often {@link registerProject} ran in this class, so discovery and
+    * updates tell whether an override reached `super`, which may register
+    * a copy or a project registered before.
+    */
+   protected registrationCount = 0;
+
+   /**
     * Memoized {@link getProject} results, keyed by URI string (`undefined` = no owning project,
     * distinguished from a cache miss by {@link Map.has}). Membership resolution is a hot path —
     * called per description / node / reference during a build — but the descriptor set only
@@ -584,8 +591,7 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
             }
             if (project) {
                const uriStr = uri.toString();
-               const previousId = this.projectByDescriptor.get(uriStr);
-               const previous = previousId === undefined ? undefined : this.projects.get(previousId);
+               const registrations = this.registrationCount;
                const registering: unknown = this.orFallback(
                   'registerProject',
                   () => `Failed to register "${project.id}" from ${uriStr}, so it counts only as far as it was registered`,
@@ -596,10 +602,10 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
                   await registering;
                }
                // An override may throw before or after `super` registered it,
-               // or register a copy, and a parser may return a cached project.
+               // and may register a copy.
                const registeredId = this.projectByDescriptor.get(uriStr);
                const registered = registeredId === undefined ? undefined : this.projects.get(registeredId);
-               if (registered && (registered !== previous || registered === project)) {
+               if (registered && this.registrationCount !== registrations) {
                   added.push(registered.id);
                }
             }
@@ -662,6 +668,7 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       this.projects.set(project.id, project);
       this.projectByDescriptor.set(uri.toString(), project.id);
       this.descriptorDirectories.set(uri.toString(), UriUtils.dirname(uri));
+      this.registrationCount++;
       // Cleared here too, since an override may throw before calling `super`.
       this.membershipCache.clear();
       this.orFallback(
@@ -758,6 +765,7 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
          }
          if (newProject) {
             const loaded = newProject;
+            const registrations = this.registrationCount;
             const registering: unknown = this.orFallback(
                'registerProject',
                () => `Failed to register "${loaded.id}" from ${uriStr}, so it counts only as far as it was registered`,
@@ -768,10 +776,10 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
                await registering;
             }
             // An override may throw before or after `super` registered it,
-            // or register a copy, and a parser may return a cached project.
+            // and may register a copy.
             const registeredId = this.projectByDescriptor.get(uriStr);
             const registered = registeredId === undefined ? undefined : this.projects.get(registeredId);
-            newProject = registered !== previousProject || registered === loaded ? registered : undefined;
+            newProject = this.registrationCount !== registrations ? registered : undefined;
          }
          if (newProject) {
             if (!previousProjectId) {

@@ -2359,6 +2359,29 @@ describe('AbstractProjectManager with a hook that throws', () => {
       expect(mgr.getProjectById('A@1')).toBeDefined();
    });
 
+   it('keeps a project an override registers as the same cached copy on reload', async () => {
+      class CachedCopyManager extends FailingProjectManager {
+         cached: Project | undefined;
+         protected override registerProject(uri: URI, project: Project): void {
+            this.cached ??= { ...project };
+            super.registerProject(uri, this.cached);
+         }
+      }
+      const stubs = makeStubs([URI_DESCRIPTOR_A]);
+      const mgr = new CachedCopyManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A];
+      await mgr.discoverProjects([]);
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.events.map(event => [event.added, event.updated, event.removed.map(entry => entry.id)])).toEqual([
+         [['A@1'], [], []],
+         [[], ['A@1'], []]
+      ]);
+      expect(mgr.getProjectById('A@1')).toBeDefined();
+   });
+
    it('removes a project whose reload fails to register before super', async () => {
       const { stubs, mgr } = await setup();
       mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', version: '2' });
