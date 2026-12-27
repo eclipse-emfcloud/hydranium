@@ -380,7 +380,8 @@ only when the root or the diagnostics changed, so a form that renders on
 then takes a `written` root as its own edit. Comparing the root with the edit
 instead fails where the server computes values. A write that fails makes the
 edits queued behind it reconcile against the root they were made on, so a field
-another client wrote meanwhile conflicts.
+another client wrote meanwhile conflicts. So does a field whose value the server
+normalized, since nothing a held echo carries tells the two apart.
 
 **An ended open stays ended.** A close, a deletion, a restore that could not
 open the document again, a failed second read of the open, a read that finds

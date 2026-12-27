@@ -1196,6 +1196,28 @@ describe('WorkingCopy', () => {
       expect({ server: server.root.name, copy: copy.root?.name }).toEqual({ server: 'two', copy: 'two' });
    });
 
+   it('reports a conflict for an edit of the same field queued behind a write the server normalized, whose answer is lost after its echo', async () => {
+      const { server, session, events } = makeCopyHarness();
+      const copy = new HeldCopy(session, events, URI_A);
+      await copy.open();
+      const change = server['change'].bind(server);
+      server['change'] = (root, clientId, write) => change({ ...root, name: root.name.trim() }, clientId, write);
+      const answered = new Deferred<void>();
+      server.answerGate = answered.promise;
+      const heard = nextUpdate(events, session.clientId);
+      const first = copy.edit(root => ({ ...root, name: 'one ' }));
+      await heard;
+      server.answerGate = undefined;
+      const queued = copy.edit(root => ({ ...root, name: 'two' }));
+
+      answered.reject(new Error('answer lost'));
+
+      await expect(first).rejects.toThrow('answer lost');
+      // Nothing tells the normalized value from another writer's.
+      expect(await queued).toEqual({ status: 'conflict' });
+      expect({ server: server.root.name, copy: copy.root?.name }).toEqual({ server: 'one', copy: 'one' });
+   });
+
    it('keeps the newest of its echoes when an older one arrives after it, and shows it once the write answers', async () => {
       const { server, session, events } = makeCopyHarness();
       const copy = new HeldCopy(session, events, URI_A);
@@ -2859,10 +2881,10 @@ describe('WorkingCopy', () => {
       await copy.open();
       // Trims the name, and makes no version when nothing changed.
       const change = server['change'].bind(server);
-      server['change'] = async (root, clientId) => {
+      server['change'] = async (root, clientId, write) => {
          const normalized = { ...root, name: root.name.trim() };
          if (JSON.stringify(normalized) !== JSON.stringify(server.root)) {
-            await change(normalized, clientId);
+            await change(normalized, clientId, write);
          }
       };
       const answer = new Deferred<void>();
@@ -2886,7 +2908,7 @@ describe('WorkingCopy', () => {
       const copy = new HeldCopy(session, events, URI_A);
       await copy.open();
       const change = server['change'].bind(server);
-      server['change'] = (root, clientId) => change({ ...root, name: root.name.trim() }, clientId);
+      server['change'] = (root, clientId, write) => change({ ...root, name: root.name.trim() }, clientId, write);
       const answer = new Deferred<void>();
       server.answerGate = answer.promise;
       const first = copy.edit(root => ({ ...root, name: 'first ' }));

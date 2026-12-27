@@ -544,6 +544,28 @@ describe('PropertiesForm warning on a change under a draft', () => {
       });
    });
 
+   it('describes the input with only the notes that show', () => {
+      const { form } = makeForm(applied);
+      form.setFields([{ name: 'customerName', value: 'Ada' }], 'changed');
+      const input = form.inputOf('customerName');
+      const described = (): string | undefined => input.attributes['aria-describedby'];
+      const untouched = described();
+      input.value = 'Grace';
+      input.emit('input');
+      const drafted = described();
+      form.setFields([{ name: 'customerName', value: 'Linus' }], 'changed');
+      const warned = described();
+      input.value = 'Ada';
+      input.emit('input');
+
+      expect({ untouched, drafted, warned, typedBack: described() }).toEqual({
+         untouched: undefined,
+         drafted: 'field-customerName-hint',
+         warned: 'field-customerName-hint field-customerName-changed',
+         typedBack: undefined
+      });
+   });
+
    it.each(['edited', 'written'] as const)('does not warn for a change the copy calls %s', reason => {
       const { form } = withDraft();
 

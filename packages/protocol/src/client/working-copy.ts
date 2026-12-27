@@ -833,7 +833,9 @@ export class WorkingCopy<TTransfer extends TransferElement> {
          const echo = open.echo;
          if (failed && open.base.onto && echo?.model) {
             // Its echo shows the write landed, so they stay made over it,
-            // and are reconciled against what the server holds.
+            // and are reconciled against what the server holds. A value the
+            // server normalized conflicts too, since `heldWrites` names no
+            // write of another connection to tell it from one.
             open.base = { ...open.base, baseVersion: echo.model.version, epoch: echo.epoch, onto: undefined, unconfirmed: true };
          } else if (failed && open.base.onto) {
             // Made on the root the base was, without this batch's edits, so a

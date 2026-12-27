@@ -367,9 +367,9 @@ export class PropertiesForm {
     *
     * The marker locates the field; the note beside it says what to do about it,
     * which is why the marker itself needs no words and so no catalogue entry in
-    * any host. The note is what an input points `aria-describedby` at, generated
-    * marker content being announced inconsistently and a bare asterisk saying
-    * nothing useful when it is.
+    * any host. The note is what an input points `aria-describedby` at while it
+    * shows, generated marker content being announced inconsistently and a bare
+    * asterisk saying nothing useful when it is.
     */
    protected markPending(name: string): void {
       const input = this.inputs.get(name);
@@ -388,6 +388,13 @@ export class PropertiesForm {
          hint.hidden = !pending;
       }
       this.markChanged(name);
+      // Only the notes that show, since a hidden one an input names is read out.
+      const shown = [hint, wrapper.querySelector<HTMLElement>('.field-changed')].filter(note => note && !note.hidden);
+      if (shown.length > 0) {
+         input.setAttribute('aria-describedby', shown.map(note => note?.id).join(' '));
+      } else {
+         input.removeAttribute('aria-describedby');
+      }
    }
 
    /**
@@ -517,7 +524,6 @@ export class PropertiesForm {
             note.className = 'field-changed';
             note.textContent = this.renderMessage(resolve(PROPERTIES_CHANGED_UNDER_DRAFT, { field: field.name }));
             note.hidden = true;
-            input.setAttribute('aria-describedby', `${hint.id} ${note.id}`);
             // `change`, not `input`: a field edit is a read-modify-write of the
             // WHOLE transfer root (`TransferUpdateDocumentArgs.model` IS the root — there
             // is no path-scoped variant), so writing per keystroke would send one
