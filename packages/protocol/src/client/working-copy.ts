@@ -129,6 +129,12 @@ export interface WorkingCopyOpen<TTransfer extends TransferElement> {
     * and the copy writes one batch at a time.
     */
    sendingWrite?: number;
+   /**
+    * The number of the last write sent for {@link sending}. An echo of the
+    * session that names it as the session's highest is the write's own, and
+    * one past it holds another write of the session too.
+    */
+   lastWrite?: number;
    /** Whether a write loop runs. */
    writing: boolean;
    /** The server's dirty flag, as last sent. */
@@ -247,7 +253,8 @@ export type WorkingCopyOptions = ReplayOptions;
  * - **Follows the server.** Every document the server sends replaces the
  *   snapshot at once, unless it is older, and fires {@link onDidChange}. The
  *   copy's own echo of its write out waits for the write's answer instead,
- *   however long that takes, and is taken with it.
+ *   however long that takes, and is taken with it. One that also holds a
+ *   later write of the copy's session shows at once.
  *   {@link root} applies the edits of the write out on top only while the
  *   snapshot does not hold that write, as its `heldWrites` tells. From a
  *   server that reports no writes, a document sent while a request is out
@@ -770,6 +777,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
          open.writing = false;
          open.sending = [];
          open.sendingWrite = undefined;
+         open.lastWrite = undefined;
          this.announceDirty();
       }
    }
@@ -826,6 +834,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       const unsent = sent || failed ? undefined : { root: rootOrUndefined(() => this.root), diagnostics: [...this.diagnostics] };
       open.sending = [];
       open.sendingWrite = undefined;
+      open.lastWrite = undefined;
       if (open.base) {
          // The edits queued meanwhile were made over this batch, which a
          // failed write may not have landed. A base without `onto` was made
@@ -991,6 +1000,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
             // Told as the write goes out, so a document that holds it is known as soon as it arrives.
             const onWrite = (write: number): void => {
                open.sendingWrite ??= write;
+               open.lastWrite = write;
             };
             const answer = await this.session.updateDocument({ uri: this.uri, model, ...gate, onWrite });
             written = answer;
@@ -1179,6 +1189,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       }
       const before = rootOrUndefined(() => this.root);
       open.sendingWrite = undefined;
+      open.lastWrite = undefined;
       const after = rootOrUndefined(() => this.root);
       if (before !== after && (before === undefined || after === undefined || compare(before, after).length > 0)) {
          this.changeEmitter.fire({ reason: 'changed' });
@@ -1214,10 +1225,13 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       if (!reportsWrites(event.document) && open.sending.length > 0 && this.session.isOwnEcho(event.sourceClientId)) {
          return;
       }
-      // An echo that holds the write out is taken with the write's answer,
-      // which alone can tell it `written`. Taken now, a value the server
-      // computes would show first as `changed`, or with the next edit.
-      if (this.session.isOwnEcho(event.sourceClientId) && this.holdsSending(open, event.document)) {
+      // An echo of the write out is taken with the write's answer, which
+      // alone can tell it `written`. Taken now, a value the server computes
+      // would show first as `changed`, or with the next edit. One that holds
+      // a later write of the session shows now, since that write is not the
+      // copy's.
+      const ownWrite = open.lastWrite !== undefined && heldWriteOf(event.document, this.session.clientId) === open.lastWrite;
+      if (this.session.isOwnEcho(event.sourceClientId) && ownWrite && this.holdsSending(open, event.document)) {
          this.takeDirty(open, event.document.text);
          const kept = open.echo?.model?.version;
          const offered = event.document.model?.version;

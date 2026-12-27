@@ -596,6 +596,18 @@ describe('PropertiesForm warning on a change under a draft', () => {
       expect(warning(form)).toBeUndefined();
    });
 
+   it('does not warn for a draft typed after the input showed the new value', () => {
+      const { form, input } = withDraft();
+      form.setFields([{ name: 'customerName', value: 'Linus' }], 'changed');
+      input.value = 'Linus';
+      input.emit('input');
+
+      input.value = 'Alan';
+      input.emit('input');
+
+      expect(warning(form)).toBeUndefined();
+   });
+
    it.each([
       ['merged', 'Grace', { status: 'merged' }, undefined],
       ['failed back to the value drawn', 'Ada', { status: 'unavailable' }, undefined],

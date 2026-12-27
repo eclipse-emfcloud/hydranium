@@ -374,13 +374,15 @@ would show a value the server computes, or another client's value a merged write
 brings, as `changed` first or with the next edit. The answer, as new as the echo
 or newer, replaces it, and a write that fails takes it as `changed`. It waits
 for the answer however long that takes, since a `settleWritesMs` bound would
-announce it as `changed` after all. A batch whose edits change nothing fires
-only when the root or the diagnostics changed, so a form that renders on
-`changed` keeps input it has not committed yet. A form that mirrors the root
-then takes a `written` root as its own edit. Comparing the root with the edit
-instead fails where the server computes values. A write that fails makes the
-edits queued behind it reconcile against the root they were made on, so a field
-another client wrote meanwhile conflicts. So does a field whose value the server
+announce it as `changed` after all. An echo that also holds a later write of the
+copy's session, which it names as the session's highest, shows at once, since
+that write is not the copy's. A batch whose edits change nothing fires only when
+the root or the diagnostics changed, so a form that renders on `changed` keeps
+input it has not committed yet. A form that mirrors the root then takes a
+`written` root as its own edit. Comparing the root with the edit instead fails
+where the server computes values. A write that fails makes the edits queued
+behind it reconcile against the root they were made on, so a field another
+client wrote meanwhile conflicts. So does a field whose value the server
 normalized, since nothing a held echo carries tells the two apart.
 
 **An ended open stays ended.** A close, a deletion, a restore that could not

@@ -1276,6 +1276,30 @@ describe('WorkingCopy', () => {
       expect(copy.root?.name).toBe('past');
    });
 
+   it('shows a write its session made past it while its own write is unanswered, before that answer', async () => {
+      const { server, session, events } = makeCopyHarness();
+      const copy = new HeldCopy(session, events, URI_A);
+      await copy.open();
+      const answered = new Deferred<void>();
+      server.answerGate = answered.promise;
+      const heard = nextUpdate(events, session.clientId);
+      const first = copy.edit(root => ({ ...root, name: 'one' }));
+      await heard;
+      server.answerGate = undefined;
+      const reasons: WorkingCopyChangeReason[] = [];
+      copy.onDidChange(event => reasons.push(event.reason));
+
+      const heardPast = nextUpdate(events, session.clientId);
+      await session.updateDocument({ uri: URI_A, model: { $type: 'TypeOne', name: 'past', note: 'initial' }, baseVersion: 'any' });
+      await heardPast;
+      const shown = { root: copy.root?.name, reasons: [...reasons] };
+      answered.resolve();
+
+      expect(shown).toEqual({ root: 'past', reasons: ['changed'] });
+      expect(await first).toEqual({ status: 'applied' });
+      expect(copy.root?.name).toBe('past');
+   });
+
    it("announces the answer to its write as changed when another client's newer update came first", async () => {
       const { server, session, events } = makeCopyHarness();
       const copy = new HeldCopy(session, events, URI_A);

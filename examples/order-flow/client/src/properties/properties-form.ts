@@ -399,7 +399,8 @@ export class PropertiesForm {
 
    /**
     * Warn on `name` while its draft would replace a value a `changed` redraw
-    * brought. A draft that equals that value replaces nothing.
+    * brought. An input that shows that value replaces nothing and clears the
+    * mark, so a draft typed after it warns only for a later change.
     */
    protected markChanged(name: string): void {
       const input = this.inputs.get(name);
@@ -408,6 +409,9 @@ export class PropertiesForm {
          return;
       }
       const latest = this.modelValues.get(name);
+      if (input.value === latest) {
+         this.changedUnderDraft.delete(name);
+      }
       const changed = this.changedUnderDraft.has(name) && this.isPending(name) && latest !== undefined && input.value !== latest;
       if (changed) {
          wrapper.setAttribute('data-changed', '');
