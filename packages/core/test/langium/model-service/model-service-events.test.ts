@@ -194,6 +194,66 @@ describe('ModelService workspace events', () => {
       ]);
    });
 
+   it('logs an async listener that rejects, for each model event a build fires', async () => {
+      const { logger, lines } = makeCapturingLogger();
+      const { modelService: models, documentBuilder } = makeTestServices<FakeRoot>({ logger });
+      const reject = async (): Promise<void> => {
+         throw new Error('boom');
+      };
+      models.onModelUpdated(reject);
+      models.onModelsBuilt(reject);
+      models.onModelDeleted(reject);
+
+      documentBuilder.firePhase(DocumentState.Validated, documentAt(URI_A));
+      documentBuilder.fireBuildPhase(DocumentState.Validated, [documentAt(URI_A)]);
+      documentBuilder.fireOnUpdate([], [URI.parse(URI_A)]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(lines.filter(line => line.level === 'error').map(line => line.message)).toEqual([
+         expect.stringContaining('onModelUpdated listener threw: Error: boom'),
+         expect.stringContaining('onModelsBuilt listener threw: Error: boom'),
+         expect.stringContaining('onModelDeleted listener threw: Error: boom')
+      ]);
+   });
+
+   it('logs a listener that throws or rejects, for each model event the text documents fire', async () => {
+      const { logger, lines } = makeCapturingLogger();
+      const { modelService: models, textDocuments } = makeTestServices<FakeRoot>({ logger });
+      const fail = (): void => {
+         throw new Error('boom');
+      };
+      const reject = async (): Promise<void> => {
+         throw new Error('boom');
+      };
+      for (const listener of [fail, reject]) {
+         models.onModelSaved(listener);
+         models.onDirtyChanged(listener);
+         models.onModelReleased(listener);
+         models.onClientClosed(listener, { uri: URI_A, clientId: 'c1' });
+      }
+
+      textDocuments.seedOpen(URI_A, 'a', 'c1');
+      textDocuments.applyContentChange(URI_A, 'a2', 'c1');
+      textDocuments.notifyDidSaveTextDocument({ textDocument: { uri: URI_A }, text: 'a2' }, 'c1');
+      textDocuments.fireClose(URI_A, 'c1');
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      const failed = lines.filter(line => line.level === 'error').map(line => /^(\w+) listener threw: Error: boom/.exec(line.message)?.[1]);
+      expect(failed.sort()).toEqual([
+         'onClientClosed',
+         'onClientClosed',
+         // Dirty on the edit, clean again on the release.
+         'onDirtyChanged',
+         'onDirtyChanged',
+         'onDirtyChanged',
+         'onDirtyChanged',
+         'onModelReleased',
+         'onModelReleased',
+         'onModelSaved',
+         'onModelSaved'
+      ]);
+   });
+
    it('onDirtyChanged and onModelReleased filter by URI', () => {
       const { models, textDocuments } = harness();
       textDocuments.seedOpen(URI_A, 'a', 'c1');

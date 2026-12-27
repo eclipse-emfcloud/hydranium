@@ -19,7 +19,8 @@ import {
    type TextVersion,
    type Tracer,
    UNRECORDED_VERSION,
-   describeErrorWithStack
+   describeErrorWithStack,
+   isPromiseLike
 } from '@hydranium/protocol';
 import {
    type AstNode,
@@ -334,7 +335,8 @@ export interface ModelService<
    /**
     * Fires as a document reaches the filter's phase, `Validated` by default.
     * Listeners run inside the build, so one that throws is logged and the
-    * others still run.
+    * others still run. An async one is not awaited, and its rejection is
+    * logged.
     */
    onModelUpdated(listener: (event: ModelUpdatedEvent<TAst, TDiagnostic>) => void, filter?: ModelPhaseFilter): Disposable;
    /**
@@ -346,6 +348,7 @@ export interface ModelService<
     * Fires for every save, whichever client made it, as the store announces
     * it. A document saved before its first build arrives as an empty envelope
     * at `UNRECORDED_VERSION`, whose `root` is `undefined` despite its type.
+    * A listener that throws is logged, as for {@link onModelUpdated}.
     */
    onModelSaved(listener: (event: ModelSavedEvent<TAst, TDiagnostic>) => void, filter?: ModelEventFilter): Disposable;
    /**
@@ -354,17 +357,24 @@ export interface ModelService<
     * A listener that throws is logged, as for {@link onModelUpdated}.
     */
    onModelDeleted(listener: (event: ModelDeletedEvent) => void, filter?: ModelEventFilter): Disposable;
-   /** Fires when a document's text starts or stops differing from its file. */
+   /**
+    * Fires when a document's text starts or stops differing from its file.
+    * A listener that throws is logged, as for {@link onModelUpdated}.
+    */
    onDirtyChanged(listener: (event: ModelDirtyChangedEvent) => void, filter?: ModelEventFilter): Disposable;
    /**
     * Fires when the store releases a document no client has open any more.
     * What the build keeps for it is up to the
     * `DocumentReleaseHandler` slot; the default reverts it to disk, and that
     * rebuild follows as an {@link onModelUpdated} event, unless a client opens
-    * the document first or its file is deleted.
+    * the document first or its file is deleted. A listener that throws is
+    * logged, as for {@link onModelUpdated}.
     */
    onModelReleased(listener: (event: ModelReleasedEvent) => void, filter?: ModelEventFilter): Disposable;
-   /** Fires when `filter.clientId` closes `filter.uri`, its session ending included. */
+   /**
+    * Fires when `filter.clientId` closes `filter.uri`, its session ending
+    * included. A listener that throws is logged, as for {@link onModelUpdated}.
+    */
    onClientClosed(listener: () => void, filter: { readonly uri: string; readonly clientId: string }): Disposable;
 
    /**
@@ -1334,10 +1344,19 @@ export class DefaultModelService<
          if (cancelToken.isCancellationRequested) {
             return;
          }
-         try {
-            listener(Object.freeze({ uris: built.map(document => this.uriPolicy.canonicalUri(document.uri.toString())), phase }));
-         } catch (err: unknown) {
+         const report = (err: unknown): void => {
             this.tracer.error(`onModelsBuilt listener threw: ${describeErrorWithStack(err)}`);
+         };
+         try {
+            const result: unknown = listener(
+               Object.freeze({ uris: built.map(document => this.uriPolicy.canonicalUri(document.uri.toString())), phase })
+            );
+            // An async listener rejects after this returns.
+            if (isPromiseLike(result)) {
+               Promise.resolve(result).catch(report);
+            }
+         } catch (err: unknown) {
+            report(err);
          }
       });
    }
@@ -1349,7 +1368,19 @@ export class DefaultModelService<
          // client-facing one.
          const uri = this.uriPolicy.canonicalUri(event.document.uri);
          if (this.matches(target, uri)) {
-            listener({ document: this.toAstDocument(UriUtils.toUri(uri)), sourceClientId: event.clientId });
+            const saved = { document: this.toAstDocument(UriUtils.toUri(uri)), sourceClientId: event.clientId };
+            const report = (err: unknown): void => {
+               this.tracer.with(uri).error(`onModelSaved listener threw: ${describeErrorWithStack(err)}`);
+            };
+            try {
+               const result: unknown = listener(saved);
+               // An async listener rejects after this returns.
+               if (isPromiseLike(result)) {
+                  Promise.resolve(result).catch(report);
+               }
+            } catch (err: unknown) {
+               report(err);
+            }
          }
       });
    }
@@ -1361,10 +1392,17 @@ export class DefaultModelService<
             const uri = this.uriPolicy.canonicalUri(deletedUri.toString());
             if (this.matches(target, uri)) {
                const sourceClientId = this.services.workspace.AstDocumentManager.attributeDeletion(uri);
-               try {
-                  listener(Object.freeze({ uri, sourceClientId }));
-               } catch (err: unknown) {
+               const report = (err: unknown): void => {
                   this.tracer.with(uri).error(`onModelDeleted listener threw: ${describeErrorWithStack(err)}`);
+               };
+               try {
+                  const result: unknown = listener(Object.freeze({ uri, sourceClientId }));
+                  // An async listener rejects after this returns.
+                  if (isPromiseLike(result)) {
+                     Promise.resolve(result).catch(report);
+                  }
+               } catch (err: unknown) {
+                  report(err);
                }
             }
          }
@@ -1375,7 +1413,18 @@ export class DefaultModelService<
       const target = this.filterUri(filter);
       return this.services.workspace.TextDocuments.onDidChangeDirty(event => {
          if (this.matches(target, event.uri)) {
-            listener(event);
+            const report = (err: unknown): void => {
+               this.tracer.with(event.uri).error(`onDirtyChanged listener threw: ${describeErrorWithStack(err)}`);
+            };
+            try {
+               const result: unknown = listener(event);
+               // An async listener rejects after this returns.
+               if (isPromiseLike(result)) {
+                  Promise.resolve(result).catch(report);
+               }
+            } catch (err: unknown) {
+               report(err);
+            }
          }
       });
    }
@@ -1384,7 +1433,18 @@ export class DefaultModelService<
       const target = this.filterUri(filter);
       return this.services.workspace.TextDocuments.onDidReleaseDocument(event => {
          if (this.matches(target, event.uri)) {
-            listener(event);
+            const report = (err: unknown): void => {
+               this.tracer.with(event.uri).error(`onModelReleased listener threw: ${describeErrorWithStack(err)}`);
+            };
+            try {
+               const result: unknown = listener(event);
+               // An async listener rejects after this returns.
+               if (isPromiseLike(result)) {
+                  Promise.resolve(result).catch(report);
+               }
+            } catch (err: unknown) {
+               report(err);
+            }
          }
       });
    }
@@ -1393,7 +1453,18 @@ export class DefaultModelService<
       const target = this.uriPolicy.canonicalUri(filter.uri);
       return this.services.workspace.TextDocuments.onDidClose(event => {
          if (event.clientId === filter.clientId && this.uriPolicy.canonicalUri(event.document.uri) === target) {
-            listener();
+            const report = (err: unknown): void => {
+               this.tracer.with(target).error(`onClientClosed listener threw: ${describeErrorWithStack(err)}`);
+            };
+            try {
+               const result: unknown = listener();
+               // An async listener rejects after this returns.
+               if (isPromiseLike(result)) {
+                  Promise.resolve(result).catch(report);
+               }
+            } catch (err: unknown) {
+               report(err);
+            }
          }
       });
    }
@@ -1444,10 +1515,17 @@ export class DefaultModelService<
          if (cancelToken.isCancellationRequested) {
             throw OperationCancelled;
          }
-         try {
-            listener(event);
-         } catch (err: unknown) {
+         const report = (err: unknown): void => {
             this.tracer.with(uri).error(`onModelUpdated listener threw: ${describeErrorWithStack(err)}`);
+         };
+         try {
+            const result: unknown = listener(event);
+            // An async listener rejects after this returns.
+            if (isPromiseLike(result)) {
+               Promise.resolve(result).catch(report);
+            }
+         } catch (err: unknown) {
+            report(err);
          }
       }
    }
