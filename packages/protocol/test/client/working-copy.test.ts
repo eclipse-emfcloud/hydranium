@@ -1177,6 +1177,34 @@ describe('WorkingCopy', () => {
       expect(shown).toEqual(['edited:initial', 'edited:initial', 'written:computed-ours', 'written:computed-again']);
    });
 
+   it("writes a revert queued behind a write whose answer is lost after another client's update showed it landed", async () => {
+      const { server, session, events } = makeCopyHarness();
+      const copy = new HeldCopy(session, events, URI_A);
+      await copy.open();
+      const answered = new Deferred<void>();
+      server.answerGate = answered.promise;
+      // The write lands without an echo of its own.
+      const push = server.push.bind(server);
+      server.push = (document, sourceClientId) =>
+         sourceClientId === session.clientId ? Promise.resolve() : push(document, sourceClientId);
+      const first = copy.edit(root => ({ ...root, name: 'one' }));
+      await waitFor(() => server.root.name === 'one');
+      server.answerGate = undefined;
+      const queued = copy.edit(root => ({ ...root, name: 'initial' }));
+      server.push = push;
+      await server.foreignWrite({ note: 'theirs' });
+      await waitFor(() => copy.root?.note === 'theirs');
+
+      answered.reject(new Error('answer lost'));
+
+      await expect(first).rejects.toThrow('answer lost');
+      expect(await queued).toEqual({ status: 'merged' });
+      expect({ server: server.root, copy: copy.root }).toEqual({
+         server: { $type: 'TypeOne', name: 'initial', note: 'theirs' },
+         copy: { $type: 'TypeOne', name: 'initial', note: 'theirs' }
+      });
+   });
+
    it('writes an edit of the same field queued behind a write whose answer is lost after its echo showed it landed', async () => {
       const { server, session, events } = makeCopyHarness();
       const copy = new HeldCopy(session, events, URI_A);

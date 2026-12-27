@@ -832,6 +832,9 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       // A batch whose edits change nothing announces only a change, so a form
       // that renders on `changed` keeps input it has not committed yet.
       const unsent = sent || failed ? undefined : { root: rootOrUndefined(() => this.root), diagnostics: [...this.diagnostics] };
+      // A document that shows the write landed: its held echo, or another
+      // client's update taken meanwhile that holds it.
+      const landed = open.echo ?? (this.holdsSending(open, open.snapshot) ? open.snapshot : undefined);
       open.sending = [];
       open.sendingWrite = undefined;
       open.lastWrite = undefined;
@@ -839,13 +842,12 @@ export class WorkingCopy<TTransfer extends TransferElement> {
          // The edits queued meanwhile were made over this batch, which a
          // failed write may not have landed. A base without `onto` was made
          // on a snapshot that holds it already.
-         const echo = open.echo;
-         if (failed && open.base.onto && echo?.model) {
-            // Its echo shows the write landed, so they stay made over it,
-            // and are reconciled against what the server holds. A value the
-            // server normalized conflicts too, since `heldWrites` names no
-            // write of another connection to tell it from one.
-            open.base = { ...open.base, baseVersion: echo.model.version, epoch: echo.epoch, onto: undefined, unconfirmed: true };
+         if (failed && open.base.onto && landed?.model) {
+            // The write landed, so they stay made over it, and are reconciled
+            // against what the server holds. A value the server normalized
+            // conflicts too, since `heldWrites` names no write of another
+            // connection to tell it from one.
+            open.base = { ...open.base, baseVersion: landed.model.version, epoch: landed.epoch, onto: undefined, unconfirmed: true };
          } else if (failed && open.base.onto) {
             // Made on the root the base was, without this batch's edits, so a
             // foreign edit of a field they set since conflicts.
