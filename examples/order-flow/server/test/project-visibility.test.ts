@@ -212,6 +212,39 @@ describe('order-flow visibility of public declarations across the project bounda
       expect(stamp.type.declared?.error?.message).toContain('AuditStamp');
    });
 
+   it('fails the scope of a reference whose membership throws, rather than widen it to every project', async () => {
+      class ThrowingMembership extends OrderFlowProjectManager {
+         failing = false;
+         protected override computeProject(target: URI) {
+            if (this.failing && target.path.endsWith('/orders/audit-leak.domain')) {
+               throw new Error('computeProject failed');
+            }
+            return super.computeProject(target);
+         }
+         /** Fail from now on, with no membership memoized. */
+         fail(): void {
+            this.failing = true;
+            this.invalidateMembershipCache();
+         }
+      }
+      const { harness, workspace, dispose } = await makeScratchWorkspaceHarness(undefined, {
+         extraSharedModules: [{ workspace: { ProjectManager: (services: OrderFlowSharedServices) => new ThrowingMembership(services) } }]
+      });
+      onTestFinished(() => dispose());
+      const projects = harness.shared.workspace.ProjectManager;
+      if (!(projects instanceof ThrowingMembership)) {
+         throw new Error('The module override did not bind the project manager');
+      }
+      const leak = harness.shared.workspace.LangiumDocuments.getDocument(URI.file(workspace.resolve('orders/audit-leak.domain')));
+      const shipmentLog = entityNamed(leak?.parseResult.value as DomainModel, 'ShipmentLog');
+      const stamp = fieldNamed(shipmentLog, 'stamp');
+      expect(typeCandidates(harness, stamp)).not.toContain('AuditStamp');
+
+      projects.fail();
+
+      expect(() => typeCandidates(harness, stamp)).toThrow('computeProject failed');
+   });
+
    it('keeps the unmarked declaration out of the candidate set completion would show', async () => {
       const harness = await makeWorkspaceHarness();
       const shipmentLog = entityNamed(documentFor<DomainModel>(harness, 'orders/audit-leak.domain').parseResult.value, 'ShipmentLog');
@@ -285,6 +318,96 @@ describe('order-flow projects after a descriptor change', () => {
       await builder.update([ordersUri], []);
       expect(projects.getProjectById('orders')?.dependencies).toEqual(['commerce-core']);
       expect(totalTypeName()).toBe('Money');
+   });
+
+   it('leaves every document built and indexed after an explicit build whose fallback names every project', async () => {
+      class ThrowingDependents extends OrderFlowProjectManager {
+         protected override getAffectedProjects(): readonly string[] {
+            throw new Error('getAffectedProjects failed');
+         }
+      }
+      const { harness, workspace, dispose } = await makeScratchWorkspaceHarness(undefined, {
+         extraSharedModules: [{ workspace: { ProjectManager: (services: OrderFlowSharedServices) => new ThrowingDependents(services) } }]
+      });
+      onTestFinished(() => dispose());
+      const documents = harness.shared.workspace.LangiumDocuments;
+      const moneyEntries = (): number =>
+         harness.shared.workspace.IndexManager.allElements()
+            .filter(description => description.name === 'Money')
+            .count();
+      const before = moneyEntries();
+      expect(before).toBeGreaterThan(0);
+
+      await harness.shared.workspace.DocumentBuilder.build(
+         [documents.getDocument(URI.file(workspace.resolve(WORKSPACE_FILES.ordersDomain)))!],
+         {
+            validation: true
+         }
+      );
+      await harness.shared.workspace.ProjectManager.memberRelinkSettled();
+
+      expect(documents.all.filter(document => document.state < DocumentState.Validated).count()).toBe(0);
+      expect(moneyEntries()).toBe(before);
+   });
+
+   it('does not keep a link an explicit build made to a declaration its own project change hides', async () => {
+      const { harness, workspace, dispose } = await makeScratchWorkspaceHarness(scratch => {
+         scratch.write('commerce-core/nested/price.domain', 'public valuetype Price {\n   amount: Number\n}\n');
+      });
+      onTestFinished(() => dispose());
+      const { DocumentBuilder, LangiumDocuments, ProjectManager } = harness.shared.workspace;
+      const price = LangiumDocuments.getDocument(URI.file(workspace.resolve('commerce-core/nested/price.domain')))!;
+      expect(price.references.some(reference => reference.error !== undefined)).toBe(false);
+      const nestedUri = URI.file(workspace.write('commerce-core/nested/nested.domain', 'project nested\n'));
+      const refundsUri = URI.file(
+         workspace.write('refunds/refunds.domain', 'project refunds requires commerce-core\n\nentity Refund {\n   price: Price\n}\n')
+      );
+
+      // The build takes `Price` out of commerce-core without carrying its document.
+      await DocumentBuilder.build(
+         [await LangiumDocuments.getOrCreateDocument(nestedUri), await LangiumDocuments.getOrCreateDocument(refundsUri)],
+         { validation: true }
+      );
+      await ProjectManager.memberRelinkSettled();
+
+      const refund = entityNamed(LangiumDocuments.getDocument(refundsUri)!.parseResult.value as DomainModel, 'Refund');
+      expect(ProjectManager.getProject(price.uri)?.id).toBe('nested');
+      expect(price.state).toBe(DocumentState.Validated);
+      expect(fieldNamed(refund, 'price').type.declared?.ref).toBeUndefined();
+   });
+
+   it('does not keep a link an update made to a declaration whose relink it defers', async () => {
+      const { harness, workspace, dispose } = await makeScratchWorkspaceHarness(
+         scratch => {
+            scratch.write('commerce-core/nested/price.domain', 'public valuetype Price {\n   amount: Number\n}\n');
+         },
+         {
+            extraSharedModules: [
+               {
+                  workspace: {
+                     ProjectManager: (services: OrderFlowSharedServices) =>
+                        new OrderFlowProjectManager(services, { deferMemberRelink: true })
+                  }
+               }
+            ]
+         }
+      );
+      onTestFinished(() => dispose());
+      const { DocumentBuilder, LangiumDocuments, ProjectManager } = harness.shared.workspace;
+      const nestedUri = URI.file(workspace.write('commerce-core/nested/nested.domain', 'project nested\n'));
+      const refundsUri = URI.file(
+         workspace.write('refunds/refunds.domain', 'project refunds requires commerce-core\n\nentity Refund {\n   price: Price\n}\n')
+      );
+      const priceTypeName = (): string | undefined => {
+         const model = LangiumDocuments.getDocument(refundsUri)!.parseResult.value as DomainModel;
+         return fieldNamed(entityNamed(model, 'Refund'), 'price').type.declared?.ref?.name;
+      };
+
+      await DocumentBuilder.update([nestedUri, refundsUri], []);
+      expect(priceTypeName(), 'the update did not defer the relink of `Price`').toBe('Price');
+      await ProjectManager.memberRelinkSettled();
+
+      expect(priceTypeName()).toBeUndefined();
    });
 
    it('registers a descriptor created by an update in that update', async () => {

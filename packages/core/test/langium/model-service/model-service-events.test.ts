@@ -15,7 +15,7 @@ import { DuplicateClientIdError } from '../../../src/documents/client-session-er
 import { type SessionEndCause } from '../../../src/documents/client-session-registry.js';
 import { type ModelUpdatedEvent } from '../../../src/langium/model-service/model-events.js';
 import { type AstDiagnostic } from '../../../src/langium/validation/document-validator.js';
-import { makeFakeAstNode, makeFakeDocument, makeTestServices } from '../../../src/testing/index.js';
+import { makeCapturingLogger, makeFakeAstNode, makeFakeDocument, makeTestServices } from '../../../src/testing/index.js';
 
 interface FakeRoot extends AstNode {
    readonly $type: 'FakeRoot';
@@ -175,6 +175,83 @@ describe('ModelService workspace events', () => {
 
       expect(filtered).toEqual([URI_B]);
       expect(all).toEqual([URI_A, URI_B]);
+   });
+
+   it('onModelDeleted logs a listener that throws and still reaches the others', () => {
+      const { logger, lines } = makeCapturingLogger();
+      const { modelService: models, documentBuilder } = makeTestServices<FakeRoot>({ logger });
+      const deleted: string[] = [];
+      models.onModelDeleted(() => {
+         throw new Error('boom');
+      });
+      models.onModelDeleted(event => deleted.push(event.uri));
+
+      documentBuilder.fireOnUpdate([], [URI.parse(URI_A)]);
+
+      expect(deleted).toEqual([URI_A]);
+      expect(lines.filter(line => line.level === 'error').map(line => line.message)).toEqual([
+         expect.stringContaining('onModelDeleted listener threw: Error: boom')
+      ]);
+   });
+
+   it('logs an async listener that rejects, for each model event a build fires', async () => {
+      const { logger, lines } = makeCapturingLogger();
+      const { modelService: models, documentBuilder } = makeTestServices<FakeRoot>({ logger });
+      const reject = async (): Promise<void> => {
+         throw new Error('boom');
+      };
+      models.onModelUpdated(reject);
+      models.onModelsBuilt(reject);
+      models.onModelDeleted(reject);
+
+      documentBuilder.firePhase(DocumentState.Validated, documentAt(URI_A));
+      documentBuilder.fireBuildPhase(DocumentState.Validated, [documentAt(URI_A)]);
+      documentBuilder.fireOnUpdate([], [URI.parse(URI_A)]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(lines.filter(line => line.level === 'error').map(line => line.message)).toEqual([
+         expect.stringContaining('onModelUpdated listener threw: Error: boom'),
+         expect.stringContaining('onModelsBuilt listener threw: Error: boom'),
+         expect.stringContaining('onModelDeleted listener threw: Error: boom')
+      ]);
+   });
+
+   it('logs a listener that throws or rejects, for each model event the text documents fire', async () => {
+      const { logger, lines } = makeCapturingLogger();
+      const { modelService: models, textDocuments } = makeTestServices<FakeRoot>({ logger });
+      const fail = (): void => {
+         throw new Error('boom');
+      };
+      const reject = async (): Promise<void> => {
+         throw new Error('boom');
+      };
+      for (const listener of [fail, reject]) {
+         models.onModelSaved(listener);
+         models.onDirtyChanged(listener);
+         models.onModelReleased(listener);
+         models.onClientClosed(listener, { uri: URI_A, clientId: 'c1' });
+      }
+
+      textDocuments.seedOpen(URI_A, 'a', 'c1');
+      textDocuments.applyContentChange(URI_A, 'a2', 'c1');
+      textDocuments.notifyDidSaveTextDocument({ textDocument: { uri: URI_A }, text: 'a2' }, 'c1');
+      textDocuments.fireClose(URI_A, 'c1');
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      const failed = lines.filter(line => line.level === 'error').map(line => /^(\w+) listener threw: Error: boom/.exec(line.message)?.[1]);
+      expect(failed.sort()).toEqual([
+         'onClientClosed',
+         'onClientClosed',
+         // Dirty on the edit, clean again on the release.
+         'onDirtyChanged',
+         'onDirtyChanged',
+         'onDirtyChanged',
+         'onDirtyChanged',
+         'onModelReleased',
+         'onModelReleased',
+         'onModelSaved',
+         'onModelSaved'
+      ]);
    });
 
    it('onDirtyChanged and onModelReleased filter by URI', () => {

@@ -7,7 +7,7 @@
  * SPDX-License-Identifier: MIT
  ********************************************************************************/
 
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
    DefaultWorkspaceLock,
    type DocumentBuilder,
@@ -23,7 +23,7 @@ import {
    type WorkspaceLock
 } from '@hydranium/langium';
 import { CancellationToken, Disposable } from 'vscode-languageserver';
-import { Deferred, type Logger, type Project, UNQUALIFIED_PROJECT_REFERENCE } from '@hydranium/protocol';
+import { Deferred, Logger, type Project, UNQUALIFIED_PROJECT_REFERENCE } from '@hydranium/protocol';
 import { makeFakeClock } from '@hydranium/protocol/testing';
 import { AbstractProjectManager, type ProjectManagerOptions } from '../../../src/langium/project/abstract-project-manager.js';
 import type { ProjectChangeEvent } from '../../../src/langium/project/project-change-event.js';
@@ -90,10 +90,14 @@ interface Stubs {
    activeBuild?: Promise<void>;
    /** What each `update` call rejects with, in turn. One past the end resolves. */
    updateErrors: unknown[];
+   /** The URI strings each document refers to, as the reference index holds them, by URI string. */
+   references: Map<string, string[]>;
    /** Each document's state where it is not `Validated`, by URI string. */
    states: Map<string, DocumentState>;
    /** Deliver `uri`'s `Validated` phase without linking it, as a build that only validates does. */
    validateOnly: (uri: URI) => void;
+   /** Run `uri`'s `Linked` listeners without delivering it, as a build that has not delivered it yet. */
+   linkOnly: (uri: URI) => void;
    /** What the stub builder reports as `shouldValidateDocument`. Without validation, `update` ends at `IndexedReferences`. */
    validates: boolean;
    /** Without it, `update` runs no `Linked` listener, as under Langium's `eagerLinking: false`. */
@@ -126,7 +130,7 @@ function makeStubs(knownDocuments: URI[] = []): Stubs {
       getDocument: (uri: URI) =>
          docs.find(known => known.toString() === uri.toString()) ? fakeDocument(uri, stubs.states.get(uri.toString())) : undefined,
       get all() {
-         return docs.map(fakeDocument);
+         return docs.map(uri => fakeDocument(uri, stubs.states.get(uri.toString())));
       }
    } as unknown as LangiumDocuments;
 
@@ -144,9 +148,11 @@ function makeStubs(knownDocuments: URI[] = []): Stubs {
       // Like Langium's, it rejects once its token is cancelled, checked before
       // each document, and it links and delivers what it was given and every
       // document left below Validated.
-      update: async (changed: URI[], _deleted: URI[], token = CancellationToken.None) => {
+      update: async (changed: URI[], deleted: URI[], token = CancellationToken.None) => {
          const error = stubs.updateErrors[stubs.updates++];
          await Promise.resolve();
+         // As Langium's, it tells the update listeners first, even of an empty update.
+         await Promise.all(updateListeners.map(listener => Promise.resolve(listener(changed, deleted))));
          if (token.isCancellationRequested) {
             throw OperationCancelled;
          }
@@ -236,8 +242,10 @@ function makeStubs(knownDocuments: URI[] = []): Stubs {
       resets: [],
       updates: 0,
       updateErrors: [],
+      references: new Map(),
       states: new Map(),
       validateOnly: uri => deliveredListeners.forEach(listener => listener(fakeDocument(uri))),
+      linkOnly: uri => linkedListeners.forEach(listener => listener(fakeDocument(uri))),
       validates: true,
       eagerLinking: true,
       phaseListeners: () => linkedListeners.length + indexedListeners.length + deliveredListeners.length,
@@ -273,6 +281,10 @@ class TestProjectManager extends AbstractProjectManager {
             FileSystemProvider: stubs.fileSystemProvider,
             LangiumDocuments: stubs.langiumDocuments,
             DocumentBuilder: stubs.documentBuilder,
+            IndexManager: {
+               isAffected: (document: LangiumDocument, changed: Set<string>) =>
+                  (stubs.references.get(document.uri.toString()) ?? []).some(target => changed.has(target))
+            },
             WorkspaceManager: stubs.workspaceManager,
             WorkspaceLock: lock
          }
@@ -862,7 +874,7 @@ describe('AbstractProjectManager.projectsAffectedBy', () => {
       ]);
    });
 
-   it('still announces the descriptor change of an update whose ask throws, and names no project', async () => {
+   it('still announces the descriptor change of an update whose ask throws, and names every project', async () => {
       const { stubs, mgr } = await setup();
       mgr.affectedByError = new Error('broken hook');
 
@@ -870,7 +882,10 @@ describe('AbstractProjectManager.projectsAffectedBy', () => {
       await stubs.triggerBuildUpdate([URI_DESCRIPTOR_B, URI_TYPE], []);
       stubs.endBuild();
 
-      expect(mgr.events.map(event => event.updated)).toEqual([['B@1']]);
+      expect(mgr.events.map(event => [event.updated, event.affectedDocuments])).toEqual([
+         [['B@1'], [URI_DESCRIPTOR_A, URI_MEMBER_A1, URI_MEMBER_B1]],
+         [['A@1', 'B@1'], []]
+      ]);
    });
 
    it('does not ask on an update that changes and deletes nothing', async () => {
@@ -941,6 +956,22 @@ describe('AbstractProjectManager.onProjectsChanged', () => {
       await mgr.discoverProjects([]);
       expect(received).toHaveLength(1);
       expect(stubs.logs.some(l => l.level === 'error' && l.message.includes('boom'))).toBe(true);
+   });
+
+   it('logs a listener that rejects', async () => {
+      const stubs = makeStubs([URI_DESCRIPTOR_A]);
+      const mgr = new TestProjectManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A];
+      mgr.onProjectsChanged(async () => {
+         throw new Error('boom');
+      });
+
+      await mgr.discoverProjects([]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(stubs.logs.filter(line => line.level === 'error').map(line => line.message)).toEqual([
+         expect.stringContaining('Project change listener failed: Error: boom')
+      ]);
    });
 });
 
@@ -1687,23 +1718,23 @@ describe('AbstractProjectManager with deferMemberRelink', () => {
       expect(stubs.phaseListeners()).toBe(3);
    });
 
-   it('relinks members in the build of the change when that build is an explicit build', async () => {
+   it('resets every member in an explicit build, and builds the ones it does not carry in a follow-up', async () => {
       const { stubs, mgr, log } = await setup();
       mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'A-renamed' });
 
       // As the real builder, it answers only until the listeners' first await.
       stubs.insideBuildUpdate = true;
-      const build = stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+      const build = stubs.triggerBuildUpdate([URI_DESCRIPTOR_A, URI_MEMBER_A1], []);
       stubs.insideBuildUpdate = false;
       await build;
       await mgr.memberRelinkSettled();
 
-      expect(mgr.events[0].affectedDocuments.map(uri => uri.toString()).sort()).toEqual([
-         URI_MEMBER_A1.toString(),
-         URI_MEMBER_A2.toString()
+      expect(mgr.events.map(event => event.affectedDocuments.map(uri => uri.toString()))).toEqual([
+         [URI_MEMBER_A1.toString(), URI_MEMBER_A2.toString()],
+         [URI_MEMBER_A2.toString()]
       ]);
-      expect(stubs.updates).toBe(0);
-      expect(log).toEqual([]);
+      expect(stubs.updates).toBe(1);
+      expect(log).toEqual(['started Element2.a', 'finished completed=true']);
    });
 
    it('takes every change made before the follow-up build starts into that one build', async () => {
@@ -1720,6 +1751,21 @@ describe('AbstractProjectManager with deferMemberRelink', () => {
 
       expect(stubs.updates).toBe(1);
       expect(log).toEqual(['started Element1.a,Element2.a,Element1.a', 'finished completed=true']);
+   });
+
+   it('relinks in the follow-up the documents that refer to a member, or that no build has indexed yet', async () => {
+      const { stubs, mgr } = await setup();
+      const [referring, unindexed, unrelated] = ['referring', 'unindexed', 'unrelated'].map(name => URI.parse(`file:///other/${name}.a`));
+      stubs.knownDocuments.push(referring, unindexed, unrelated);
+      stubs.references.set(referring.toString(), [URI_MEMBER_A1.toString()]);
+      stubs.references.set(unrelated.toString(), [URI_MEMBER_B1.toString()]);
+
+      await changeInWrite(stubs, mgr, URI_DESCRIPTOR_A, 'A@1', 'A-renamed');
+      stubs.states.set(unindexed.toString(), DocumentState.Linked);
+      await mgr.memberRelinkSettled();
+
+      const relinked = stubs.resets.filter(reset => reset.startsWith(`${DocumentState.ComputedScopes}:`));
+      expect(relinked).toEqual([referring, unindexed].map(uri => `${DocumentState.ComputedScopes}:${uri.toString()}`));
    });
 
    it('stops tracking the members a completed follow-up build took, although no Linked listener saw them', async () => {
@@ -1912,6 +1958,24 @@ describe('AbstractProjectManager with deferMemberRelink', () => {
       ]);
       expect(stubs.logs.filter(line => line.level === 'error' && line.message.includes('listener failed'))).toHaveLength(2);
    });
+
+   it('logs a listener that rejects', async () => {
+      const { stubs, mgr } = await setup();
+      const rejecting = async (): Promise<void> => {
+         throw new Error('listener failed');
+      };
+      mgr.onMemberRelinkStarted(rejecting);
+      mgr.onMemberRelinkFinished(rejecting);
+
+      await changeInWrite(stubs, mgr, URI_DESCRIPTOR_A, 'A@1', 'A-renamed');
+      await mgr.memberRelinkSettled();
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(stubs.logs.filter(line => line.level === 'error').map(line => line.message)).toEqual([
+         expect.stringContaining('A member relink listener failed: Error: listener failed'),
+         expect.stringContaining('A member relink listener failed: Error: listener failed')
+      ]);
+   });
 });
 
 // ============================================================
@@ -1947,5 +2011,863 @@ describe('AbstractProjectManager with direct visibility', () => {
       const mgr = await setup({});
       expect(mgr.getVisibleProjects('C@1')).toEqual(['C@1', 'B@1', 'A@1']);
       expect([...mgr.affectedProjects(['A@1'])].sort()).toEqual(['A@1', 'B@1', 'C@1']);
+   });
+});
+
+describe('AbstractProjectManager with a hook that throws', () => {
+   type Hook =
+      | 'logProjectChange'
+      | 'isProjectDescriptor'
+      | 'requiresMemberRebuild'
+      | 'getAffectedProjects'
+      | 'collectAffectedDocuments'
+      | 'shouldDeferMemberRelink'
+      | 'lastPhaseOf'
+      | 'parseProjectDescriptor'
+      | 'computeProject'
+      | 'registerProjectBeforeSuper'
+      | 'registerProjectAfterSuper';
+   const URI_DESCRIPTOR_C = URI.parse('file:///workspace/projC/project.a');
+
+   class FailingProjectManager extends TestProjectManager {
+      failing: Hook | undefined;
+      /** Throws from conceptName too, which the failure messages read. */
+      conceptNameFails = false;
+      /** The descriptor whose load throws, synchronously as an override may. */
+      failingLoad: URI | undefined;
+      /** The descriptor whose load throws once `super` loaded it. */
+      failingAfterLoad: URI | undefined;
+      /** Asked for its project as a descriptor parses, as a parser may. */
+      askedOnParse: URI | undefined;
+      /** Throws from invalidateMembershipCache once set. */
+      invalidationFails = false;
+
+      fail(hook: Hook): void {
+         if (this.failing === hook) {
+            throw new Error(`${hook} failed`);
+         }
+      }
+
+      override isProjectDescriptor(uri: URI | string): boolean {
+         this.fail('isProjectDescriptor');
+         return super.isProjectDescriptor(uri);
+      }
+
+      protected override logProjectChange(action: 'Add/Update' | 'Remove', id: string, uri: URI): void {
+         this.fail('logProjectChange');
+         super.logProjectChange(action, id, uri);
+      }
+
+      protected override requiresMemberRebuild(previous: Project, updated: Project): boolean {
+         this.fail('requiresMemberRebuild');
+         return super.requiresMemberRebuild(previous, updated);
+      }
+
+      protected override getAffectedProjects(directlyChanged: readonly string[]): readonly string[] {
+         this.fail('getAffectedProjects');
+         return super.getAffectedProjects(directlyChanged);
+      }
+
+      protected override collectAffectedDocuments(affectedProjectIds: ReadonlySet<string>, excludedUris: ReadonlySet<string>): URI[] {
+         this.fail('collectAffectedDocuments');
+         return super.collectAffectedDocuments(affectedProjectIds, excludedUris);
+      }
+
+      protected override shouldDeferMemberRelink(): boolean {
+         this.fail('shouldDeferMemberRelink');
+         return super.shouldDeferMemberRelink();
+      }
+
+      protected override lastPhaseOf(document: LangiumDocument): DocumentState {
+         this.fail('lastPhaseOf');
+         return super.lastPhaseOf(document);
+      }
+
+      protected override async parseProjectDescriptor(uri: URI): Promise<Project | undefined> {
+         if (this.askedOnParse) {
+            this.getProject(this.askedOnParse);
+         }
+         this.fail('parseProjectDescriptor');
+         return super.parseProjectDescriptor(uri);
+      }
+
+      protected override loadDescriptor(uri: URI): Promise<Project | undefined> {
+         if (uri.toString() === this.failingLoad?.toString()) {
+            throw new Error('loadDescriptor failed');
+         }
+         if (uri.toString() === this.failingAfterLoad?.toString()) {
+            return super.loadDescriptor(uri).then(() => Promise.reject(new Error('loadDescriptor failed after super')));
+         }
+         return super.loadDescriptor(uri);
+      }
+
+      protected override registerProject(uri: URI, project: Project): void {
+         this.fail('registerProjectBeforeSuper');
+         super.registerProject(uri, project);
+         this.fail('registerProjectAfterSuper');
+      }
+
+      protected override computeProject(target: URI): Project | undefined {
+         this.fail('computeProject');
+         return super.computeProject(target);
+      }
+
+      protected override invalidateMembershipCache(): void {
+         if (this.invalidationFails) {
+            throw new Error('invalidateMembershipCache failed');
+         }
+         super.invalidateMembershipCache();
+      }
+
+      protected override conceptName(): string {
+         if (this.conceptNameFails) {
+            throw new Error('conceptName failed');
+         }
+         return super.conceptName();
+      }
+   }
+
+   async function setup(options: ProjectManagerOptions = {}): Promise<{ stubs: Stubs; mgr: FailingProjectManager }> {
+      const stubs = makeStubs([URI_DESCRIPTOR_A, URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1]);
+      const mgr = new FailingProjectManager(stubs, options);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.descriptors.set(URI_DESCRIPTOR_B.toString(), { id: 'B@1', dependencies: ['A@1'] });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A, URI_DESCRIPTOR_B];
+      await mgr.discoverProjects([]);
+      mgr.events.length = 0;
+      return { stubs, mgr };
+   }
+
+   afterEach(() => Logger.setLevel('info'));
+
+   const errors = (stubs: Stubs): string[] => stubs.logs.filter(line => line.level === 'error').map(line => line.message);
+   /** A hook's later throws in an update log at debug. */
+   const failures = (stubs: Stubs): string[] =>
+      stubs.logs.filter(line => line.level === 'error' || line.level === 'debug').map(line => `${line.level} ${line.message}`);
+
+   it('reloads a registered descriptor whose predicate throws', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', version: '2' });
+      mgr.failing = 'isProjectDescriptor';
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.events.map(event => event.updated)).toEqual([['A@1']]);
+      expect(mgr.getProjectById('A@1')?.version).toBe('2');
+      expect(errors(stubs)).toEqual([expect.stringContaining('isProjectDescriptor failed')]);
+   });
+
+   it('takes no new descriptor whose predicate throws', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.descriptors.set(URI_DESCRIPTOR_C.toString(), { id: 'C@1' });
+      mgr.failing = 'isProjectDescriptor';
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_C], []);
+
+      expect(mgr.events).toEqual([]);
+      expect(mgr.getProjectById('C@1')).toBeUndefined();
+      expect(errors(stubs)).toEqual([expect.stringContaining('isProjectDescriptor failed')]);
+   });
+
+   it('rebuilds the members and dependents of a project whose rebuild check throws', async () => {
+      const { stubs, mgr } = await setup();
+      // A version-only change rebuilds nothing when the check answers.
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', version: '2' });
+      mgr.failing = 'requiresMemberRebuild';
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.events).toEqual([
+         { added: [], updated: ['A@1'], removed: [], affectedDocuments: [URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1] }
+      ]);
+      expect(errors(stubs)).toEqual([expect.stringContaining('requiresMemberRebuild failed')]);
+   });
+
+   it('logs a hook that throws for some documents at error once per update, and the rest at debug', async () => {
+      Logger.setLevel('debug');
+      class PartlyFailingProjectManager extends FailingProjectManager {
+         override isProjectDescriptor(uri: URI | string): boolean {
+            if (uri.toString().includes('/Element')) {
+               throw new Error('isProjectDescriptor failed');
+            }
+            return super.isProjectDescriptor(uri);
+         }
+      }
+      const stubs = makeStubs([URI_DESCRIPTOR_A, URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1]);
+      const mgr = new PartlyFailingProjectManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.descriptors.set(URI_DESCRIPTOR_B.toString(), { id: 'B@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A, URI_DESCRIPTOR_B];
+      await mgr.discoverProjects([]);
+
+      // The check answers for the descriptor between the two members it throws for.
+      await stubs.triggerBuildUpdate([URI_MEMBER_A1, URI_DESCRIPTOR_A, URI_MEMBER_B1], []);
+      await stubs.triggerBuildUpdate([URI_MEMBER_A1, URI_DESCRIPTOR_A, URI_MEMBER_B1], []);
+
+      expect(
+         failures(stubs)
+            .filter(line => line.includes('isProjectDescriptor failed'))
+            .map(line => line.split(' ')[0])
+      ).toEqual(['error', 'debug', 'error', 'debug']);
+   });
+
+   it('removes the project of a descriptor whose load throws, and still loads the next one', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.descriptors.set(URI_DESCRIPTOR_B.toString(), { id: 'B@1', dependencies: ['A@1'], version: '2' });
+      mgr.failingLoad = URI_DESCRIPTOR_A;
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A, URI_DESCRIPTOR_B], []);
+
+      expect(mgr.events.map(event => [event.updated, event.removed.map(entry => entry.id)])).toEqual([[['B@1'], ['A@1']]]);
+      expect(mgr.getProjectById('B@1')?.version).toBe('2');
+      expect(errors(stubs)).toEqual([expect.stringContaining('loadDescriptor failed')]);
+   });
+
+   it('registers no project for a new descriptor whose load throws after super', async () => {
+      const { stubs, mgr } = await setup();
+      stubs.knownDocuments.push(URI_DESCRIPTOR_C);
+      mgr.descriptors.set(URI_DESCRIPTOR_C.toString(), { id: 'C@1' });
+      mgr.failingAfterLoad = URI_DESCRIPTOR_C;
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_C], []);
+
+      expect(mgr.getProjectById('C@1')).toBeUndefined();
+      expect(mgr.getProject(URI_DESCRIPTOR_C)).toBeUndefined();
+      expect(mgr.events).toEqual([]);
+      expect(errors(stubs)).toEqual([expect.stringContaining('loadDescriptor failed after super')]);
+   });
+
+   it('removes a project whose reload throws after super', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@2' });
+      mgr.failingAfterLoad = URI_DESCRIPTOR_A;
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.getProjects().map(project => project.id)).toEqual(['B@1']);
+      expect(mgr.events.map(event => event.removed.map(entry => entry.id))).toEqual([['A@1']]);
+   });
+
+   it('keeps the project of another descriptor whose id a load reuses and then throws after super', async () => {
+      const { stubs, mgr } = await setup();
+      stubs.knownDocuments.push(URI_DESCRIPTOR_C);
+      mgr.descriptors.set(URI_DESCRIPTOR_C.toString(), { id: 'A@1', referenceName: 'copy' });
+      mgr.failingAfterLoad = URI_DESCRIPTOR_C;
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_C], []);
+
+      expect(mgr.getProjectById('A@1')?.referenceName).toBe('A@1');
+      expect(mgr.getProject(URI_MEMBER_A1)?.id).toBe('A@1');
+      expect(mgr.events).toEqual([]);
+   });
+
+   it('announces a new descriptor whose membership cache fails to clear', async () => {
+      const { stubs, mgr } = await setup();
+      stubs.knownDocuments.push(URI_DESCRIPTOR_C);
+      mgr.descriptors.set(URI_DESCRIPTOR_C.toString(), { id: 'C@1' });
+      mgr.invalidationFails = true;
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_C], []);
+
+      expect(mgr.events.map(event => event.added)).toEqual([['C@1']]);
+      expect(errors(stubs)).toEqual([expect.stringContaining('invalidateMembershipCache failed')]);
+   });
+
+   it('drops the memberships of a removed project when clearing them throws', async () => {
+      const { stubs, mgr } = await setup();
+      expect(mgr.getProject(URI_MEMBER_B1)?.id).toBe('B@1');
+      mgr.invalidationFails = true;
+
+      await stubs.triggerBuildUpdate([], [URI_DESCRIPTOR_B]);
+
+      expect(mgr.getProject(URI_MEMBER_B1)).toBeUndefined();
+   });
+
+   it('drops a membership asked for in discovery before its project registered, when clearing them throws', async () => {
+      const stubs = makeStubs([URI_DESCRIPTOR_A, URI_DESCRIPTOR_B, URI_MEMBER_B1]);
+      const mgr = new FailingProjectManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.descriptors.set(URI_DESCRIPTOR_B.toString(), { id: 'B@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A, URI_DESCRIPTOR_B];
+      mgr.askedOnParse = URI_MEMBER_B1;
+      mgr.invalidationFails = true;
+
+      await mgr.discoverProjects([]);
+
+      expect(mgr.getProject(URI_MEMBER_B1)?.id).toBe('B@1');
+   });
+
+   it('gives a later descriptor of the same update no membership of a project the update removed', async () => {
+      class RecordingManager extends FailingProjectManager {
+         readonly seen: Array<string | undefined> = [];
+         protected override async parseProjectDescriptor(uri: URI): Promise<Project | undefined> {
+            if (uri.toString() === URI_DESCRIPTOR_B.toString()) {
+               this.seen.push(this.getProject(URI_MEMBER_A1)?.id);
+            }
+            return super.parseProjectDescriptor(uri);
+         }
+      }
+      const stubs = makeStubs([URI_DESCRIPTOR_A, URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1]);
+      const mgr = new RecordingManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.descriptors.set(URI_DESCRIPTOR_B.toString(), { id: 'B@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A, URI_DESCRIPTOR_B];
+      await mgr.discoverProjects([]);
+      expect(mgr.getProject(URI_MEMBER_A1)?.id).toBe('A@1');
+      mgr.descriptors.delete(URI_DESCRIPTOR_A.toString());
+      mgr.seen.length = 0;
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A, URI_DESCRIPTOR_B], []);
+
+      expect(mgr.seen).toEqual([undefined]);
+   });
+
+   it('shows a removal log the registry without the removed project, for a deleted, invalid or renamed descriptor', async () => {
+      class RemovalRecordingManager extends FailingProjectManager {
+         readonly seen: Array<[string, string | undefined, string | undefined]> = [];
+         /** Give every document the first registered project, and ask for one on each Add. */
+         firstRegistered = false;
+         protected override computeProject(target: URI): Project | undefined {
+            return this.firstRegistered ? this.projects.values().next().value : super.computeProject(target);
+         }
+         protected override logProjectChange(action: 'Add/Update' | 'Remove', id: string, uri: URI): void {
+            if (action === 'Remove') {
+               this.seen.push([id, this.getProjectById(id)?.id, this.getProject(URI_MEMBER_A1)?.id]);
+            } else if (this.firstRegistered) {
+               this.getProject(URI_MEMBER_A1);
+            }
+            super.logProjectChange(action, id, uri);
+         }
+      }
+      const removals: Array<(mgr: RemovalRecordingManager, stubs: Stubs) => Promise<void>> = [
+         (_mgr, stubs) => stubs.triggerBuildUpdate([], [URI_DESCRIPTOR_A]),
+         (mgr, stubs) => {
+            // The parse memoizes the membership after the update's first clear.
+            mgr.askedOnParse = URI_MEMBER_A1;
+            mgr.descriptors.delete(URI_DESCRIPTOR_A.toString());
+            return stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+         },
+         (mgr, stubs) => {
+            // The Add log memoizes the membership while both projects are registered.
+            mgr.firstRegistered = true;
+            mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@2' });
+            return stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+         }
+      ];
+      const seen = [];
+      for (const remove of removals) {
+         const stubs = makeStubs([URI_DESCRIPTOR_A, URI_MEMBER_A1]);
+         const mgr = new RemovalRecordingManager(stubs);
+         mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+         mgr.discoveryUris = [URI_DESCRIPTOR_A];
+         await mgr.discoverProjects([]);
+         expect(mgr.getProject(URI_MEMBER_A1)?.id).toBe('A@1');
+
+         await remove(mgr, stubs);
+         seen.push(...mgr.seen);
+      }
+
+      expect(seen).toEqual([
+         ['A@1', undefined, undefined],
+         ['A@1', undefined, undefined],
+         ['A@1', undefined, 'A@2']
+      ]);
+   });
+
+   it('drops a membership a descriptor asked for as it failed to parse', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.askedOnParse = URI_MEMBER_A1;
+      mgr.failing = 'parseProjectDescriptor';
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.getProjectById('A@1')).toBeUndefined();
+      expect(mgr.getProject(URI_MEMBER_A1)).toBeUndefined();
+   });
+
+   it('announces a project whose registration throws after super, in an update and in discovery', async () => {
+      const { stubs, mgr } = await setup();
+      stubs.knownDocuments.push(URI_DESCRIPTOR_C);
+      mgr.descriptors.set(URI_DESCRIPTOR_C.toString(), { id: 'C@1' });
+      mgr.failing = 'registerProjectAfterSuper';
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_C], []);
+
+      expect(mgr.events.map(event => event.added)).toEqual([['C@1']]);
+      const discovering = new FailingProjectManager(makeStubs([URI_DESCRIPTOR_A]));
+      discovering.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      discovering.discoveryUris = [URI_DESCRIPTOR_A];
+      discovering.failing = 'registerProjectAfterSuper';
+      await discovering.discoverProjects([]);
+      expect(discovering.events.map(event => event.added)).toEqual([['A@1']]);
+   });
+
+   it('keeps a project an override registers as a copy or after an await, in an update and in discovery', async () => {
+      class CopyingManager extends FailingProjectManager {
+         protected override registerProject(uri: URI, project: Project): void {
+            super.registerProject(uri, { ...project });
+         }
+      }
+      class AwaitingManager extends FailingProjectManager {
+         protected override async registerProject(uri: URI, project: Project): Promise<void> {
+            await Promise.resolve();
+            super.registerProject(uri, project);
+         }
+      }
+      for (const Manager of [CopyingManager, AwaitingManager]) {
+         const stubs = makeStubs([URI_DESCRIPTOR_A]);
+         const mgr = new Manager(stubs);
+         mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+         mgr.discoveryUris = [URI_DESCRIPTOR_A];
+         await mgr.discoverProjects([]);
+         mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', version: '2' });
+
+         await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+         expect(mgr.events.map(event => [event.added, event.updated, event.removed.map(entry => entry.id)])).toEqual([
+            [['A@1'], [], []],
+            [[], ['A@1'], []]
+         ]);
+         expect(mgr.getProjectById('A@1')).toBeDefined();
+      }
+   });
+
+   it('keeps a project whose parser returns the same instance on reload', async () => {
+      class CachingManager extends FailingProjectManager {
+         readonly parsed = new Map<string, Project | undefined>();
+         protected override async parseProjectDescriptor(uri: URI): Promise<Project | undefined> {
+            const key = uri.toString();
+            if (!this.parsed.has(key)) {
+               this.parsed.set(key, await super.parseProjectDescriptor(uri));
+            }
+            return this.parsed.get(key);
+         }
+      }
+      const stubs = makeStubs([URI_DESCRIPTOR_A]);
+      const mgr = new CachingManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A];
+      await mgr.discoverProjects([]);
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.events.map(event => [event.added, event.updated, event.removed.map(entry => entry.id)])).toEqual([
+         [['A@1'], [], []],
+         [[], ['A@1'], []]
+      ]);
+      expect(mgr.getProjectById('A@1')).toBeDefined();
+   });
+
+   it('keeps a project an override registers as the same cached copy on reload', async () => {
+      class CachedCopyManager extends FailingProjectManager {
+         cached: Project | undefined;
+         protected override registerProject(uri: URI, project: Project): void {
+            this.cached ??= { ...project };
+            super.registerProject(uri, this.cached);
+         }
+      }
+      const stubs = makeStubs([URI_DESCRIPTOR_A]);
+      const mgr = new CachedCopyManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A];
+      await mgr.discoverProjects([]);
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.events.map(event => [event.added, event.updated, event.removed.map(entry => entry.id)])).toEqual([
+         [['A@1'], [], []],
+         [[], ['A@1'], []]
+      ]);
+      expect(mgr.getProjectById('A@1')).toBeDefined();
+   });
+
+   it('removes a project whose reload fails to register before super', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', version: '2' });
+      mgr.failing = 'registerProjectBeforeSuper';
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.getProjectById('A@1')).toBeUndefined();
+      expect(mgr.events.map(event => event.removed.map(entry => entry.id))).toEqual([['A@1']]);
+   });
+
+   it('lets a membership that throws reach the caller, and asks again next time', async () => {
+      const { mgr } = await setup();
+      mgr.failing = 'computeProject';
+      expect(() => mgr.getProject(URI_MEMBER_A1)).toThrow('computeProject failed');
+      mgr.failing = undefined;
+
+      expect(mgr.getProject(URI_MEMBER_A1)?.id).toBe('A@1');
+   });
+
+   it('relinks a document whose membership throws, and still announces the change', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'renamed' });
+      mgr.failing = 'computeProject';
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.events.map(event => event.updated)).toEqual([['A@1']]);
+      expect(mgr.events[0].affectedDocuments.map(uri => uri.toString())).toContain(URI_MEMBER_A1.toString());
+      expect(errors(stubs)).toEqual([expect.stringContaining('computeProject failed')]);
+   });
+
+   it('resets every document a fallback names in an explicit build, and builds the ones it does not carry in a follow-up', async () => {
+      const cases: Array<{ hook: Hook; built: URI[]; followUp: URI[] }> = [
+         {
+            hook: 'collectAffectedDocuments',
+            built: [URI_DESCRIPTOR_A, URI_MEMBER_A1],
+            followUp: [URI_DESCRIPTOR_B, URI_MEMBER_B1]
+         },
+         {
+            hook: 'getAffectedProjects',
+            built: [URI_DESCRIPTOR_A, URI_MEMBER_A1],
+            followUp: [URI_DESCRIPTOR_B, URI_MEMBER_B1]
+         },
+         {
+            // B depends on A, so it relinks too.
+            hook: 'requiresMemberRebuild',
+            built: [URI_DESCRIPTOR_A],
+            followUp: [URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1]
+         }
+      ];
+      for (const { hook, built, followUp } of cases) {
+         const { stubs, mgr } = await setup();
+         // Unchanged, so only the fallback relinks anything.
+         mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+         mgr.failing = hook;
+         stubs.insideBuildUpdate = true;
+
+         await stubs.triggerBuildUpdate(built, []);
+         stubs.insideBuildUpdate = false;
+         await mgr.memberRelinkSettled();
+
+         expect(
+            mgr.events.map(event => event.affectedDocuments.map(uri => uri.toString()).sort()),
+            hook
+         ).toEqual([[URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1], followUp].map(uris => uris.map(uri => uri.toString()).sort()));
+         expect(stubs.updates, hook).toBe(1);
+      }
+   });
+
+   it('logs an async change log that rejects', async () => {
+      class RejectingLogManager extends FailingProjectManager {
+         protected override async logProjectChange(): Promise<void> {
+            throw new Error('logProjectChange rejected');
+         }
+      }
+      const stubs = makeStubs([URI_DESCRIPTOR_A]);
+      const mgr = new RejectingLogManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A];
+
+      await mgr.discoverProjects([]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(mgr.events.map(event => event.added)).toEqual([['A@1']]);
+      expect(errors(stubs)).toEqual([expect.stringContaining('logProjectChange rejected')]);
+   });
+
+   it('skips a descriptor whose load throws after super in discovery', async () => {
+      const stubs = makeStubs([URI_DESCRIPTOR_A, URI_DESCRIPTOR_B]);
+      const mgr = new FailingProjectManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.descriptors.set(URI_DESCRIPTOR_B.toString(), { id: 'B@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A, URI_DESCRIPTOR_B];
+      mgr.failingAfterLoad = URI_DESCRIPTOR_A;
+
+      await mgr.discoverProjects([]);
+
+      expect(mgr.getProjects().map(project => project.id)).toEqual(['B@1']);
+      expect(mgr.events.map(event => event.added)).toEqual([['B@1']]);
+   });
+
+   it('skips a descriptor whose load throws in discovery and announces the rest', async () => {
+      const stubs = makeStubs([URI_DESCRIPTOR_A, URI_DESCRIPTOR_B]);
+      const mgr = new FailingProjectManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.descriptors.set(URI_DESCRIPTOR_B.toString(), { id: 'B@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A, URI_DESCRIPTOR_B];
+      mgr.failingLoad = URI_DESCRIPTOR_A;
+
+      await mgr.discoverProjects([]);
+
+      expect(mgr.events.map(event => event.added)).toEqual([['B@1']]);
+      expect(errors(stubs)).toEqual([expect.stringContaining('loadDescriptor failed')]);
+   });
+
+   it('announces the change when a hook throws and so does the concept name its failure message reads', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', version: '2' });
+      mgr.failing = 'requiresMemberRebuild';
+      mgr.conceptNameFails = true;
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.events).toEqual([
+         { added: [], updated: ['A@1'], removed: [], affectedDocuments: [URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1] }
+      ]);
+      expect(errors(stubs)).toEqual([
+         expect.stringMatching(/^Failed to log the Add\/Update of "A@1" .*: Error: conceptName failed/),
+         expect.stringMatching(/^Failed to describe the failure of requiresMemberRebuild, .*: Error: conceptName failed/),
+         expect.stringMatching(/^requiresMemberRebuild failed, .*: Error: requiresMemberRebuild failed/)
+      ]);
+   });
+
+   it('logs a descriptor that fails to parse when the concept name throws too', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.failing = 'parseProjectDescriptor';
+      mgr.conceptNameFails = true;
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(errors(stubs)).toEqual([
+         expect.stringMatching(/^Failed to find the concept name, so it is "project", .*: Error: conceptName failed/),
+         expect.stringContaining(
+            `Failed to parse project descriptor at ${URI_DESCRIPTOR_A.toString()}: Error: parseProjectDescriptor failed`
+         ),
+         expect.stringMatching(/^Failed to log the Remove of "A@1" .*: Error: conceptName failed/)
+      ]);
+   });
+
+   it('logs a failed follow-up relink when the concept name throws too', async () => {
+      const { stubs, mgr } = await setup({ deferMemberRelink: true });
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'renamed' });
+      stubs.updateErrors = [new Error('link failed')];
+      mgr.onMemberRelinkStarted(() => {
+         mgr.conceptNameFails = true;
+      });
+
+      await mgr.lock.write(() => stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []));
+      await mgr.memberRelinkSettled();
+
+      expect(errors(stubs)).toEqual([
+         expect.stringMatching(/^Failed to find the concept name, so it is "project", .*: Error: conceptName failed/),
+         expect.stringContaining('Relinking project members failed: Error: link failed')
+      ]);
+   });
+
+   it('rebuilds every project when finding the dependents of a changed one throws', async () => {
+      const { stubs, mgr } = await setup();
+      // A does not depend on B, so only the fallback rebuilds it.
+      mgr.descriptors.set(URI_DESCRIPTOR_B.toString(), { id: 'B@1', dependencies: ['A@1'], referenceName: 'renamed' });
+      mgr.failing = 'getAffectedProjects';
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_B], []);
+
+      expect(mgr.events).toEqual([
+         { added: [], updated: ['B@1'], removed: [], affectedDocuments: [URI_DESCRIPTOR_A, URI_MEMBER_A1, URI_MEMBER_B1] }
+      ]);
+      expect(errors(stubs)).toEqual([expect.stringContaining('getAffectedProjects failed')]);
+   });
+
+   it('relinks every document an update carries but the changed descriptor when collecting them throws', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'renamed' });
+      // In no project, so only a fallback that relinks every document takes it.
+      stubs.knownDocuments.push(URI_OUTSIDE);
+      mgr.failing = 'collectAffectedDocuments';
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.events).toEqual([
+         { added: [], updated: ['A@1'], removed: [], affectedDocuments: [URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1, URI_OUTSIDE] }
+      ]);
+      expect(errors(stubs)).toEqual([expect.stringContaining('collectAffectedDocuments failed')]);
+   });
+
+   it('relinks the members in the build of the change when the defer check throws', async () => {
+      const { stubs, mgr } = await setup({ deferMemberRelink: true });
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'renamed' });
+      mgr.failing = 'shouldDeferMemberRelink';
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+      await mgr.memberRelinkSettled();
+
+      expect(mgr.events).toEqual([
+         { added: [], updated: ['A@1'], removed: [], affectedDocuments: [URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1] }
+      ]);
+      expect(stubs.updates, 'no follow-up build was queued').toBe(0);
+      expect(errors(stubs)).toEqual([expect.stringContaining('shouldDeferMemberRelink failed')]);
+   });
+
+   it('lets the build of the change carry a member whose last phase throws, as one validated', async () => {
+      const { stubs, mgr } = await setup({ deferMemberRelink: true });
+      Logger.setLevel('debug');
+      // Without validation its last phase is `IndexedReferences`, so it is deferred when that is known.
+      stubs.validates = false;
+      stubs.states.set(URI_MEMBER_B1.toString(), DocumentState.IndexedReferences);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'renamed' });
+      mgr.failing = 'lastPhaseOf';
+
+      // In a write, as the build of a change runs, so the follow-up waits until the hook answers again.
+      await mgr.lock.write(async () => {
+         await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+         mgr.failing = undefined;
+      });
+      await mgr.memberRelinkSettled();
+
+      expect(mgr.events[0]).toEqual({ added: [], updated: ['A@1'], removed: [], affectedDocuments: [URI_MEMBER_B1] });
+      expect(failures(stubs).filter(line => line.includes('lastPhaseOf failed'))).toEqual([
+         expect.stringMatching(/^error .*next throws here are logged at debug: Error: lastPhaseOf failed/),
+         expect.stringMatching(/^debug .*: Error: lastPhaseOf failed/),
+         expect.stringMatching(/^debug .*: Error: lastPhaseOf failed/)
+      ]);
+   });
+
+   it('keeps a linked member queued when its last phase throws as it is delivered', async () => {
+      const { stubs, mgr } = await setup({ deferMemberRelink: true });
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'renamed' });
+
+      await mgr.lock.write(async () => {
+         await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+         // Linked since it was queued, so a delivery at its last phase would take it as relinked.
+         stubs.linkOnly(URI_MEMBER_A1);
+         mgr.failing = 'lastPhaseOf';
+         expect(() => stubs.validateOnly(URI_MEMBER_A1)).not.toThrow();
+         mgr.failing = undefined;
+         expect(mgr.trackedMembers.unrelinked).toContain(URI_MEMBER_A1.toString());
+      });
+      await mgr.memberRelinkSettled();
+
+      expect(errors(stubs)).toEqual([expect.stringContaining('lastPhaseOf failed')]);
+   });
+
+   it('removes the project of a deleted registered descriptor whose predicate throws', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.failing = 'isProjectDescriptor';
+
+      await stubs.triggerBuildUpdate([], [URI_DESCRIPTOR_A]);
+
+      expect(mgr.events.map(event => event.removed.map(entry => entry.id))).toEqual([['A@1']]);
+      expect(mgr.getProjectById('A@1')).toBeUndefined();
+      expect(errors(stubs)).toEqual([expect.stringContaining('isProjectDescriptor failed')]);
+   });
+
+   it('keeps and announces an updated project whose change log throws', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', version: '2' });
+      mgr.failing = 'logProjectChange';
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.events.map(event => [event.updated, event.removed.map(entry => entry.id)])).toEqual([[['A@1'], []]]);
+      expect(mgr.getProjectById('A@1')?.version).toBe('2');
+      expect(errors(stubs)).toEqual([expect.stringContaining('logProjectChange failed')]);
+   });
+
+   it('announces a removed project whose change log throws', async () => {
+      const { stubs, mgr } = await setup();
+      mgr.failing = 'logProjectChange';
+
+      await stubs.triggerBuildUpdate([], [URI_DESCRIPTOR_A]);
+
+      expect(mgr.events.map(event => event.removed.map(entry => entry.id))).toEqual([['A@1']]);
+      expect(errors(stubs)).toEqual([expect.stringContaining('logProjectChange failed')]);
+   });
+
+   it('resets and relinks a requeued member whose last phase throws in the follow-up build', async () => {
+      const { stubs, mgr } = await setup({ deferMemberRelink: true });
+      Logger.setLevel('debug');
+      // The workspace manager's cascade, which also resets the members a follow-up build emits.
+      mgr.onProjectsChanged(event =>
+         event.affectedDocuments.forEach(uri => stubs.documentBuilder.resetToState(fakeDocument(uri), DocumentState.Changed))
+      );
+      const log: string[] = [];
+      let eventsBeforeRetry = 0;
+      mgr.onMemberRelinkStarted(() => {
+         log.push('started');
+         if (log.length === 1) {
+            // A write cancels the first follow-up, which queues its members again without a reset.
+            void mgr.lock.write(() => undefined);
+         } else {
+            eventsBeforeRetry = mgr.events.length;
+            mgr.failing = 'lastPhaseOf';
+         }
+      });
+      mgr.onMemberRelinkFinished(({ completed }) => {
+         log.push(`finished completed=${completed}`);
+         mgr.failing = undefined;
+      });
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'renamed' });
+
+      await mgr.lock.write(() => stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []));
+      await mgr.memberRelinkSettled();
+
+      expect(log).toEqual(['started', 'finished completed=false', 'started', 'finished completed=true']);
+      const members = [URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1];
+      expect(
+         mgr.events.slice(eventsBeforeRetry).map(event => event.affectedDocuments),
+         'the second follow-up resets the members'
+      ).toEqual([members]);
+      // The stub build delivers the phases too, which logs the delivery fallback.
+      expect(failures(stubs).filter(message => message.includes('so it is reset'))).toEqual(
+         members.map(uri => expect.stringContaining(`Failed to find the last phase of ${uri.toString()}, so it is reset`))
+      );
+      // The relink's own update, which its listeners hear too, starts no new run of the log.
+      expect(
+         errors(stubs).filter(message => message.includes('lastPhaseOf failed')),
+         'one error line for the relink'
+      ).toHaveLength(1);
+   });
+
+   it('skips a file whose predicate throws in the discovery walk and finds the rest', async () => {
+      const root = 'file:///ws';
+      class FailingWalk extends WalkingProjectManager {
+         override isProjectDescriptor(uri: URI | string): boolean {
+            if (uri.toString() === `${root}/sub/project.a`) {
+               throw new Error('isProjectDescriptor failed');
+            }
+            return super.isProjectDescriptor(uri);
+         }
+      }
+      const stubs = makeFsStubs({ [root]: [{ name: 'project.a' }, { name: 'sub', dir: true }], [`${root}/sub`]: [{ name: 'project.a' }] });
+      const mgr = new FailingWalk(stubs);
+
+      await mgr.discoverProjects([{ uri: root, name: 'ws' }]);
+      await mgr.ready;
+
+      expect(mgr.getProjects().map(project => project.id)).toEqual([`${root}/project.a`]);
+      expect(errors(stubs)).toEqual([expect.stringContaining('isProjectDescriptor failed')]);
+   });
+
+   it('skips a directory whose entry check throws in the discovery walk and finds the rest', async () => {
+      const root = 'file:///ws';
+      class FailingWalk extends WalkingProjectManager {
+         protected override shouldEnterDirectory(uri: URI, name: string): boolean {
+            if (name === 'broken') {
+               throw new Error('shouldEnterDirectory failed');
+            }
+            return super.shouldEnterDirectory(uri, name);
+         }
+      }
+      const stubs = makeFsStubs({
+         [root]: [
+            { name: 'broken', dir: true },
+            { name: 'sub', dir: true }
+         ],
+         [`${root}/broken`]: [{ name: 'project.a' }],
+         [`${root}/sub`]: [{ name: 'project.a' }]
+      });
+      const mgr = new FailingWalk(stubs);
+
+      await mgr.discoverProjects([{ uri: root, name: 'ws' }]);
+      await mgr.ready;
+
+      expect(mgr.getProjects().map(project => project.id)).toEqual([`${root}/sub/project.a`]);
+      expect(errors(stubs)).toEqual([expect.stringContaining('shouldEnterDirectory failed')]);
+   });
+
+   it('settles ready when finding the descriptors throws, and rejects discovery', async () => {
+      class FailingDiscovery extends WalkingProjectManager {
+         protected override async findDescriptorUris(): Promise<URI[]> {
+            throw new Error('findDescriptorUris failed');
+         }
+      }
+      const mgr = new FailingDiscovery(makeFsStubs({}));
+
+      await expect(mgr.discoverProjects([])).rejects.toThrow('findDescriptorUris failed');
+      await expect(mgr.ready).resolves.toBeUndefined();
    });
 });

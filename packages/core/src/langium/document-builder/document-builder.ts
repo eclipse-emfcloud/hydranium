@@ -15,7 +15,8 @@ import {
    type MaybeObservableValue,
    ObservableValue,
    type Tracer,
-   describeErrorWithStack
+   describeErrorWithStack,
+   isPromiseLike
 } from '@hydranium/protocol';
 import {
    type DocumentBuilder,
@@ -523,6 +524,7 @@ export class DefaultHydraniumDocumentBuilder extends DefaultDocumentBuilder impl
     * A listener runs synchronously, inside the build or inside the lock read
     * that waits for the drain, so it must not wait on a build. One that
     * throws is logged and skipped; the build and the other listeners go on.
+    * An async one is not awaited, and its rejection is logged.
     */
    onBuildEnded(listener: BuildEndedListener): Disposable {
       this.buildEndedListeners.add(listener);
@@ -531,11 +533,18 @@ export class DefaultHydraniumDocumentBuilder extends DefaultDocumentBuilder impl
 
    /** Tell every {@link buildEndedListeners} entry, each in isolation. */
    protected notifyBuildEnded(event: BuildEndedEvent): void {
+      const report = (error: unknown): void => {
+         this.tracer.error(`A build-ended listener failed: ${describeErrorWithStack(error)}`);
+      };
       for (const listener of [...this.buildEndedListeners]) {
          try {
-            listener(event);
+            const result: unknown = listener(event);
+            // An async listener rejects after this returns.
+            if (isPromiseLike(result)) {
+               Promise.resolve(result).catch(report);
+            }
          } catch (error: unknown) {
-            this.tracer.error(`A build-ended listener failed: ${describeErrorWithStack(error)}`);
+            report(error);
          }
       }
    }

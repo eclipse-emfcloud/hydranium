@@ -7,7 +7,14 @@
  * SPDX-License-Identifier: MIT
  ********************************************************************************/
 
-import { Deferred, type Project, type Tracer, UNQUALIFIED_PROJECT_REFERENCE, describeErrorWithStack } from '@hydranium/protocol';
+import {
+   Deferred,
+   type Project,
+   type Tracer,
+   UNQUALIFIED_PROJECT_REFERENCE,
+   describeErrorWithStack,
+   isPromiseLike
+} from '@hydranium/protocol';
 import {
    type AstNode,
    AstUtils,
@@ -45,8 +52,9 @@ export interface ProjectManagerOptions extends LogNameOptions {
     * their own, queued once the build of the change has ended. The write that
     * changed the project then answers without waiting for them, and they
     * keep the links they had until that build starts. An explicit
-    * `DocumentBuilder.build`, such as workspace initialization, keeps them in
-    * the build of the change, as without the option. Default `false`.
+    * `DocumentBuilder.build`, such as workspace initialization, resets them
+    * all at once, with or without the option, and leaves those it does not
+    * carry to a follow-up build. Default `false`.
     *
     * A member already below its last phase stays in the build of the change,
     * which builds it anyway. That includes every member with a linking error,
@@ -59,6 +67,10 @@ export interface ProjectManagerOptions extends LogNameOptions {
     * save made once that build has started therefore waits for part of the
     * relink. The follow-up is queued behind every write, so while writes keep
     * arriving, the members keep the links they had until the writes pause.
+    *
+    * That build also relinks every document that refers to a member it
+    * relinks, so a change to a widely used project can relink most of the
+    * workspace.
     *
     * A test or a teardown awaits {@link ProjectManager.memberRelinkSettled}
     * after a project change, or the relink runs against a workspace already
@@ -124,6 +136,13 @@ export interface ProjectManagerOptions extends LogNameOptions {
  * - {@link computeProject} — default uses closest-ancestor-descriptor-folder
  *   membership. Override for a different membership model; overriding
  *   {@link getProject} instead loses the memoization it wraps.
+ *
+ * A hook that throws while an update, a follow-up relink or the discovery walk
+ * asks it is logged, mostly by {@link orFallback}, and the manager goes on
+ * with the answer the hook's doc names. A throw that reached the build would
+ * fail it after the registry changed, so the change would never be announced.
+ * Only {@link findDescriptorUris}, and {@link walkForDescriptors} it calls,
+ * fail discovery when they throw.
  */
 export abstract class AbstractProjectManager<TProject extends Project = Project> implements ProjectManager<TProject> {
    /** Project id → {@link Project}. */
@@ -134,6 +153,13 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
 
    /** Descriptor URI → owning folder URI (cached for efficient closest-ancestor lookups). */
    protected readonly descriptorDirectories = new Map<string, URI>();
+
+   /**
+    * How often {@link registerProject} ran in this class, so discovery and
+    * updates tell whether an override reached `super`, which may register
+    * a copy or a project registered before.
+    */
+   protected registrationCount = 0;
 
    /**
     * Memoized {@link getProject} results, keyed by URI string (`undefined` = no owning project,
@@ -208,7 +234,14 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       this.documentBuilder.onDocumentPhase(DocumentState.Linked, document => this.onMemberLinked(document.uri));
       for (const phase of [DocumentState.IndexedReferences, DocumentState.Validated]) {
          this.documentBuilder.onDocumentPhaseDelivered(phase, document => {
-            if (this.lastPhaseOf(document) === phase) {
+            // Not counted as delivered, so a throw costs a relink rather than skipping one.
+            const lastPhase = this.orFallback(
+               'lastPhaseOf',
+               () => `Failed to find the last phase of ${document.uri.toString()}, so this delivery does not count as its last`,
+               undefined,
+               () => this.lastPhaseOf(document)
+            );
+            if (lastPhase === phase) {
                this.onMemberDelivered(document.uri);
             }
          });
@@ -234,6 +267,51 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
    // ============================================================
 
    /**
+    * The hooks that threw in the current update, follow-up relink or
+    * discovery, by the name {@link orFallback} got. Their next throws are
+    * logged at `debug`. Cleared as discovery, a follow-up relink or an
+    * update that changes or deletes documents starts.
+    */
+   protected readonly failingHooks = new Set<string>();
+
+   /**
+    * What `hook` returns, or `fallback` once its throw is logged with
+    * `failure`, which is built only then. The first throw of the hook named
+    * `hookName` in an update, a follow-up relink or the discovery walk is
+    * logged at `error`, and the next at `debug`, since a hook that throws for
+    * some documents would otherwise log every one of them in every build.
+    * The manager asks its adopter hooks through here in each of those, and
+    * an async override of a hook typed `void` is logged once it rejects.
+    * Override to log differently or to rethrow, such as in a test. A throw
+    * that {@link loadDescriptor} catches itself never reaches it.
+    */
+   protected orFallback<T>(hookName: string, failure: () => string, fallback: T, hook: () => T): T {
+      const report = (error: unknown): T => {
+         // The message reads overridable hooks such as conceptName, so it is guarded too.
+         const message = this.orFallback(
+            'failure message',
+            () => `Failed to describe the failure of ${hookName}`,
+            `${hookName} failed`,
+            failure
+         );
+         if (this.failingHooks.has(hookName)) {
+            this.tracer.debug(`${message}: ${describeErrorWithStack(error)}`);
+         } else {
+            this.failingHooks.add(hookName);
+            this.tracer.error(`${message}, and its next throws here are logged at debug: ${describeErrorWithStack(error)}`);
+         }
+         return fallback;
+      };
+      try {
+         const answer = hook();
+         // An async override of a hook typed `void` rejects after this returns.
+         return isPromiseLike(answer) ? (Promise.resolve(answer).catch(report) as T) : answer;
+      } catch (error: unknown) {
+         return report(error);
+      }
+   }
+
+   /**
     * Predicate: is the given URI a project descriptor file? **Abstract** —
     * concrete subclasses must implement, paired with their
     * {@link parseProjectDescriptor} override. The predicate gates both
@@ -244,7 +322,9 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     *
     * Implementations are typically schema-driven — filename pattern,
     * extension, or location. Avoid registry lookups: new descriptors
-    * appearing at runtime would not yet be in the registry.
+    * appearing at runtime would not yet be in the registry. A throw is logged.
+    * Discovery then skips the file, and an update takes it as a descriptor
+    * only if one is registered there.
     */
    abstract isProjectDescriptor(uri: URI | string): boolean;
 
@@ -276,7 +356,9 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
    /**
     * Adopter-facing concept name used in the change-log lines this manager
     * emits ({@link logProjectChange}). Default `'project'`; adopters override
-    * to their own domain term.
+    * to their own domain term. A throw is logged. A failure line that asked
+    * for it says `project` or names only the hook, and a change line that
+    * asked for it is dropped.
     */
    protected conceptName(): string {
       return 'project';
@@ -286,7 +368,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * Emit an `Add/Update` / `Remove` change-log line for a project. `uri` is the
     * descriptor file; its workspace-relative path is shown via the
     * `HydraniumWorkspaceManager` the framework binds. `info`-level, so it
-    * is suppressed when the log threshold is above `info`.
+    * is suppressed when the log threshold is above `info`. A throw is logged,
+    * and the change goes on.
     */
    protected logProjectChange(action: 'Add/Update' | 'Remove', id: string, uri: URI): void {
       const location = this.services.workspace.WorkspaceManager.wsRelativePath(uri);
@@ -310,6 +393,9 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * sentinel ({@link UNQUALIFIED_PROJECT_REFERENCE}) for projects that
     * do not qualify their names, or a sanitised / version-stripped form
     * for adopters with a custom reference scheme.
+    *
+    * A throw is logged, and the descriptor describes no project, so one
+    * registered there is removed.
     */
    protected abstract parseProjectDescriptor(uri: URI, document: LangiumDocument): Promise<TProject | undefined>;
 
@@ -317,7 +403,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * Locate descriptor URIs across the given workspace folders. Default
     * walks recursively via {@link fileSystemProvider}, respecting
     * {@link shouldEnterDirectory} for folder exclusions. Override to use
-    * a manifest index, glob, or explicit listing.
+    * a manifest index, glob, or explicit listing. A throw fails discovery,
+    * and {@link ready} still resolves.
     */
    protected async findDescriptorUris(folders: readonly WorkspaceFolder[]): Promise<URI[]> {
       const result: URI[] = [];
@@ -343,10 +430,25 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       for (const entry of entries) {
          const name = UriUtils.basename(entry.uri);
          if (entry.isDirectory) {
-            if (this.shouldEnterDirectory(entry.uri, name)) {
+            if (
+               this.orFallback(
+                  'shouldEnterDirectory',
+                  () => `Failed to tell whether to enter ${entry.uri.toString()}, so discovery skips it`,
+                  false,
+                  () => this.shouldEnterDirectory(entry.uri, name)
+               )
+            ) {
                await this.walkForDescriptors(entry.uri, accumulator);
             }
-         } else if (entry.isFile && this.isDescriptorUri(entry.uri)) {
+         } else if (
+            entry.isFile &&
+            this.orFallback(
+               'isProjectDescriptor',
+               () => `Failed to tell whether ${entry.uri.toString()} is a ${this.conceptName()} descriptor, so discovery skips it`,
+               false,
+               () => this.isDescriptorUri(entry.uri)
+            )
+         ) {
             accumulator.push(entry.uri);
          }
       }
@@ -357,7 +459,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * into a sub-directory. Default skips hidden directories
     * (`name.startsWith('.')`), `node_modules`, and `out` — the common
     * "ignore build outputs and tooling" rules. Override to tighten or
-    * loosen the set without re-implementing the recursion.
+    * loosen the set without re-implementing the recursion. A throw is logged,
+    * and discovery skips the directory.
     */
    protected shouldEnterDirectory(_uri: URI, name: string): boolean {
       if (name.startsWith('.')) {
@@ -374,6 +477,7 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * {@link visibility} is (see {@link ProjectManagerOptions.visibility}).
     *
     * Override for a different rebuild policy (custom reachability, etc.).
+    * A throw is logged, and every registered project rebuilds.
     */
    protected getAffectedProjects(directlyChanged: readonly string[]): readonly string[] {
       const result = new Set(directlyChanged);
@@ -414,6 +518,7 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     *
     * Override to widen the comparison with adopter descriptor fields that a
     * member build observes, combining with `super.requiresMemberRebuild(...)`.
+    * A throw is logged and counts as `true`.
     */
    protected requiresMemberRebuild(previous: TProject, updated: TProject): boolean {
       return previous.referenceName !== updated.referenceName || !sameDependencies(previous, updated);
@@ -477,25 +582,56 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
          return;
       }
       this.discoveryRan = true;
-      const descriptorUris = await this.findDescriptorUris(folders);
+      this.failingHooks.clear();
       const added: string[] = [];
-      for (const uri of descriptorUris) {
-         const project = await this.loadDescriptor(uri);
-         if (project) {
-            added.push(project.id);
+      try {
+         for (const uri of await this.findDescriptorUris(folders)) {
+            let project: TProject | undefined;
+            try {
+               project = await this.loadDescriptor(uri);
+            } catch (error: unknown) {
+               this.tracer.error(
+                  `Failed to load the descriptor at ${uri.toString()}, so it describes no project: ${describeErrorWithStack(error)}`
+               );
+            }
+            if (project) {
+               const uriStr = uri.toString();
+               const registrations = this.registrationCount;
+               const registering: unknown = this.orFallback(
+                  'registerProject',
+                  () => `Failed to register "${project.id}" from ${uriStr}, so it counts only as far as it was registered`,
+                  undefined,
+                  () => this.registerProject(uri, project)
+               );
+               if (isPromiseLike(registering)) {
+                  await registering;
+               }
+               // An override may throw before or after `super` registered it,
+               // and may register a copy.
+               const registeredId = this.projectByDescriptor.get(uriStr);
+               const registered = registeredId === undefined ? undefined : this.projects.get(registeredId);
+               if (registered && this.registrationCount !== registrations) {
+                  added.push(registered.id);
+               }
+            }
          }
+      } finally {
+         // A discovery that fails still settles `ready`, or every wait for it would hang.
+         this.readyDeferred.resolve();
       }
-      this.readyDeferred.resolve();
       if (added.length > 0) {
          this.emit({ added, updated: [], removed: [], affectedDocuments: [] });
       }
    }
 
    /**
-    * Parse a single descriptor URI and register the resulting project.
-    * Returns the parsed project, or `undefined` if parsing failed (errors
-    * are logged, not thrown — the rest of discovery / update continues).
-    * A file gone meanwhile also returns `undefined`, logged at debug.
+    * Parse a single descriptor URI into its project, without registering it.
+    * Returns `undefined` if parsing failed (errors are logged, not thrown —
+    * the rest of discovery / update continues). A file gone meanwhile also
+    * returns `undefined`, logged at debug. An override that throws is logged
+    * at `error`, each time since descriptors load rarely, and the descriptor
+    * describes no project. Discovery and updates register what it returns
+    * through {@link registerProject}.
     */
    protected async loadDescriptor(uri: URI): Promise<TProject | undefined> {
       try {
@@ -507,24 +643,51 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
             await this.services.workspace.LangiumDocumentFactory.update(document, CancellationToken.None);
             document.state = state;
          }
-         const project = await this.parseProjectDescriptor(uri, document);
-         if (project) {
-            this.projects.set(project.id, project);
-            this.projectByDescriptor.set(uri.toString(), project.id);
-            this.descriptorDirectories.set(uri.toString(), UriUtils.dirname(uri));
-            this.invalidateMembershipCache();
-            this.logProjectChange('Add/Update', project.id, uri);
-         }
-         return project;
+         return await this.parseProjectDescriptor(uri, document);
       } catch (error: unknown) {
+         const concept = this.orFallback(
+            'conceptName',
+            () => 'Failed to find the concept name, so it is "project"',
+            'project',
+            () => this.conceptName()
+         );
          // A file deleted before the build that reloads it is a race, and the delete's own update follows.
          if (isFileNotFound(error, uri)) {
-            this.tracer.debug(`The ${this.conceptName()} descriptor at ${uri.toString()} is gone, so it describes no project`);
+            this.tracer.debug(`The ${concept} descriptor at ${uri.toString()} is gone, so it describes no project`);
             return undefined;
          }
-         this.tracer.error(`Failed to parse ${this.conceptName()} descriptor at ${uri.toString()}: ${describeErrorWithStack(error)}`);
+         this.tracer.error(`Failed to parse ${concept} descriptor at ${uri.toString()}: ${describeErrorWithStack(error)}`);
          return undefined;
       }
+   }
+
+   /**
+    * Register `project` as the one the descriptor at `uri` describes,
+    * replacing one registered under its id, and log the change. Discovery
+    * and updates call it with what {@link loadDescriptor} returns. An
+    * override calls `super`, since the memberships are dropped here, and may
+    * pass it a copy. An async one is awaited. A throw is logged, and the
+    * project counts as registered only if `super` ran.
+    */
+   protected registerProject(uri: URI, project: TProject): void {
+      this.projects.set(project.id, project);
+      this.projectByDescriptor.set(uri.toString(), project.id);
+      this.descriptorDirectories.set(uri.toString(), UriUtils.dirname(uri));
+      this.registrationCount++;
+      // Cleared here too, since an override may throw before calling `super`.
+      this.membershipCache.clear();
+      this.orFallback(
+         'invalidateMembershipCache',
+         () => 'Failed to drop the memoized memberships',
+         undefined,
+         () => this.invalidateMembershipCache()
+      );
+      this.orFallback(
+         'logProjectChange',
+         () => `Failed to log the Add/Update of "${project.id}" from ${uri.toString()}`,
+         undefined,
+         () => this.logProjectChange('Add/Update', project.id, uri)
+      );
    }
 
    // ============================================================
@@ -548,26 +711,40 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * is the one of the build that last carried each member, since this
     * build's phases have not started yet. If validation was turned on since,
     * a member that build left at `IndexedReferences` is deferred, and this
-    * build validates it before the follow-up relinks it.
+    * build validates it before the follow-up relinks it. An explicit
+    * `DocumentBuilder.build` builds only its own documents, so the event
+    * carries every affected one and those it does not build are queued for a
+    * follow-up build too.
     *
     * An override calls `super` before its first await, since
     * {@link shouldDeferMemberRelink} only answers for the calling build until
     * then.
     */
    protected async onBuildUpdate(changed: readonly URI[], deleted: readonly URI[]): Promise<void> {
+      // The empty update of a follow-up relink belongs to that relink.
+      if (changed.length + deleted.length > 0) {
+         this.failingHooks.clear();
+      }
       // Asked before the first await, while the builder still answers for
       // this call.
-      const deferRelink = this.shouldDeferMemberRelink();
+      const deferRelink = this.orFallback(
+         'shouldDeferMemberRelink',
+         () => `Failed to tell whether to defer the ${this.conceptName()} member relink, so the build of the change relinks the members`,
+         false,
+         () => this.shouldDeferMemberRelink()
+      );
       // An explicit build reports the documents it builds as changed, whether or not they changed.
       const explicitBuild = this.documentBuilder.isInsideBuildUpdate();
-      const changedDescriptors = changed.filter(uri => this.isDescriptorUri(uri));
-      const deletedDescriptors = deleted.filter(uri => this.isDescriptorUri(uri));
-      if (changedDescriptors.length > 0 || deletedDescriptors.length > 0) {
-         // Descriptor removals below mutate the maps `computeProject` reads. Drop the
-         // memoized results now (adds also re-clear via `loadDescriptor`), so the
-         // `getProject` calls in `collectAffectedDocuments` see the post-change state.
-         this.invalidateMembershipCache();
-      }
+      // A registered descriptor stays one, so its project is reloaded or removed rather than kept stale.
+      const isDescriptor = (uri: URI): boolean =>
+         this.orFallback(
+            'isProjectDescriptor',
+            () => `Failed to tell whether ${uri.toString()} is a ${this.conceptName()} descriptor, so it is one only if registered`,
+            this.projectByDescriptor.has(uri.toString()),
+            () => this.isDescriptorUri(uri)
+         );
+      const changedDescriptors = changed.filter(isDescriptor);
+      const deletedDescriptors = deleted.filter(isDescriptor);
       // Note: we intentionally do NOT await `ready` here. In the production
       // flow `discoverProjects` completes (resolving `ready`) inside
       // `DefaultHydraniumWorkspaceManager.performStartup` before `documentBuilder.build`
@@ -588,7 +765,39 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
          const uriStr = uri.toString();
          const previousProjectId = this.projectByDescriptor.get(uriStr);
          const previousProject = previousProjectId ? this.projects.get(previousProjectId) : undefined;
-         const newProject = await this.loadDescriptor(uri);
+         let newProject: TProject | undefined;
+         // A parse may ask for a membership, which a change before this update
+         // or a removal earlier in it left stale.
+         this.membershipCache.clear();
+         this.orFallback(
+            'invalidateMembershipCache',
+            () => 'Failed to drop the memoized memberships',
+            undefined,
+            () => this.invalidateMembershipCache()
+         );
+         try {
+            newProject = await this.loadDescriptor(uri);
+         } catch (error: unknown) {
+            this.tracer.error(`Failed to load the descriptor at ${uriStr}, so it describes no project: ${describeErrorWithStack(error)}`);
+         }
+         if (newProject) {
+            const loaded = newProject;
+            const registrations = this.registrationCount;
+            const registering: unknown = this.orFallback(
+               'registerProject',
+               () => `Failed to register "${loaded.id}" from ${uriStr}, so it counts only as far as it was registered`,
+               undefined,
+               () => this.registerProject(uri, loaded)
+            );
+            if (isPromiseLike(registering)) {
+               await registering;
+            }
+            // An override may throw before or after `super` registered it,
+            // and may register a copy.
+            const registeredId = this.projectByDescriptor.get(uriStr);
+            const registered = registeredId === undefined ? undefined : this.projects.get(registeredId);
+            newProject = this.registrationCount !== registrations ? registered : undefined;
+         }
          if (newProject) {
             if (!previousProjectId) {
                added.push(newProject.id);
@@ -597,15 +806,37 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
                // Descriptor file now describes a different project id — treat
                // as remove-old + add-new so dependents on the old id can react.
                this.projects.delete(previousProjectId);
+               // The Add log may have memoized a membership of it, which the Remove log reads.
+               this.membershipCache.clear();
+               this.orFallback(
+                  'invalidateMembershipCache',
+                  () => 'Failed to drop the memoized memberships',
+                  undefined,
+                  () => this.invalidateMembershipCache()
+               );
                if (previousProject) {
                   removed.push({ id: previousProjectId, snapshot: previousProject });
-                  this.logProjectChange('Remove', previousProjectId, uri);
+                  this.orFallback(
+                     'logProjectChange',
+                     () => `Failed to log the Remove of "${previousProjectId}" from ${uri.toString()}`,
+                     undefined,
+                     () => this.logProjectChange('Remove', previousProjectId, uri)
+                  );
                }
                added.push(newProject.id);
                rebuildIds.push(newProject.id);
             } else {
                updated.push(newProject.id);
-               if (!previousProject || this.requiresMemberRebuild(previousProject, newProject)) {
+               if (
+                  !previousProject ||
+                  this.orFallback(
+                     'requiresMemberRebuild',
+                     () =>
+                        `Failed to tell whether the change to ${this.conceptName()} "${newProject.id}" reaches its members, so they rebuild`,
+                     true,
+                     () => this.requiresMemberRebuild(previousProject, newProject)
+                  )
+               ) {
                   rebuildIds.push(newProject.id);
                }
             }
@@ -614,9 +845,22 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
             this.projects.delete(previousProjectId);
             this.projectByDescriptor.delete(uriStr);
             this.descriptorDirectories.delete(uriStr);
+            // The parse may have memoized a membership of it, which the log reads.
+            this.membershipCache.clear();
+            this.orFallback(
+               'invalidateMembershipCache',
+               () => 'Failed to drop the memoized memberships',
+               undefined,
+               () => this.invalidateMembershipCache()
+            );
             if (previousProject) {
                removed.push({ id: previousProjectId, snapshot: previousProject });
-               this.logProjectChange('Remove', previousProjectId, uri);
+               this.orFallback(
+                  'logProjectChange',
+                  () => `Failed to log the Remove of "${previousProjectId}" from ${uri.toString()}`,
+                  undefined,
+                  () => this.logProjectChange('Remove', previousProjectId, uri)
+               );
             }
          }
       }
@@ -629,29 +873,62 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
             this.projects.delete(projectId);
             this.projectByDescriptor.delete(uriStr);
             this.descriptorDirectories.delete(uriStr);
+            // A membership memoized before the removal would outlive it, and the log reads it.
+            this.membershipCache.clear();
+            this.orFallback(
+               'invalidateMembershipCache',
+               () => 'Failed to drop the memoized memberships',
+               undefined,
+               () => this.invalidateMembershipCache()
+            );
             if (snapshot) {
                removed.push({ id: projectId, snapshot });
-               this.logProjectChange('Remove', projectId, uri);
+               this.orFallback(
+                  'logProjectChange',
+                  () => `Failed to log the Remove of "${projectId}" from ${uri.toString()}`,
+                  undefined,
+                  () => this.logProjectChange('Remove', projectId, uri)
+               );
             }
          }
       }
 
-      let namedIds: string[] = [];
-      const asked = !explicitBuild && changed.length + deleted.length > 0;
-      try {
-         namedIds = asked ? [...new Set(this.projectsAffectedBy(changed, deleted))].filter(id => this.projects.has(id)) : [];
-      } catch (error: unknown) {
-         // A throw would fail the update and drop the registry change above unannounced.
-         this.tracer.error(
-            `Failed to find which ${this.conceptName()} the changed documents affect, so none is named: ${describeErrorWithStack(error)}`
+      if (changedDescriptors.length > 0 || deletedDescriptors.length > 0) {
+         // The removals above, and a parse that asked for a membership, leave
+         // memoized ones that `collectAffectedDocuments` would read.
+         this.membershipCache.clear();
+         this.orFallback(
+            'invalidateMembershipCache',
+            () => 'Failed to drop the memoized memberships',
+            undefined,
+            () => this.invalidateMembershipCache()
          );
       }
+
+      const asked = !explicitBuild && changed.length + deleted.length > 0;
+      const namedIds = asked
+         ? (this.orFallback(
+              'projectsAffectedBy',
+              () => `Failed to find which ${this.conceptName()} the changed documents affect, so every one is named`,
+              undefined,
+              () => [...new Set(this.projectsAffectedBy(changed, deleted))].filter(id => this.projects.has(id))
+           ) ?? [...this.projects.keys()])
+         : [];
       if (added.length === 0 && updated.length === 0 && removed.length === 0 && namedIds.length === 0) {
          return;
       }
 
       const removedIds = removed.map(entry => entry.id);
-      const affectedProjectIds = new Set(this.getAffectedProjects([...rebuildIds, ...namedIds, ...removedIds]));
+      const directlyChanged = [...rebuildIds, ...namedIds, ...removedIds];
+      // Every project, built only on a throw, as for the documents below.
+      const affectedProjectIds = new Set(
+         this.orFallback(
+            'getAffectedProjects',
+            () => `Failed to find which ${this.conceptName()} depends on the changed ones, so every one rebuilds`,
+            undefined,
+            () => this.getAffectedProjects(directlyChanged)
+         ) ?? [...directlyChanged, ...this.projects.keys()]
+      );
       const excluded = new Set<string>();
       for (const uri of changedDescriptors) {
          excluded.add(uri.toString());
@@ -659,7 +936,21 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       for (const uri of deletedDescriptors) {
          excluded.add(uri.toString());
       }
-      const affectedDocuments = this.collectAffectedDocuments(affectedProjectIds, excluded);
+      // Every document, built only on a throw: relinking too many costs time,
+      // too few leaves stale links.
+      const affectedDocuments =
+         this.orFallback(
+            'collectAffectedDocuments',
+            () => `Failed to collect the documents the ${this.conceptName()} change affects, so every document is relinked`,
+            undefined,
+            () => this.collectAffectedDocuments(affectedProjectIds, excluded)
+         ) ?? [...this.langiumDocuments.all].map(document => document.uri).filter(uri => !excluded.has(uri.toString()));
+      if (explicitBuild) {
+         // The event resets every affected document, so this build links to no
+         // outdated index entry. It builds only its own, a follow-up the rest.
+         const building = new Set(changed.map(uri => uri.toString()));
+         this.queueMemberRelink(affectedDocuments.filter(uri => !building.has(uri.toString())));
+      }
 
       if (deferRelink) {
          // The build of the change already builds what it was given.
@@ -672,7 +963,16 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
             }
             const document = this.langiumDocuments.getDocument(uri);
             // Below its last phase, the build of the change builds it anyway.
-            (document && document.state < this.lastPhaseOf(document) ? carried : deferred).push(uri);
+            const below =
+               document !== undefined &&
+               document.state <
+                  this.orFallback(
+                     'lastPhaseOf',
+                     () => `Failed to find the last phase of ${uri.toString()}, so it counts as Validated`,
+                     DocumentState.Validated,
+                     () => this.lastPhaseOf(document)
+                  );
+            (below ? carried : deferred).push(uri);
          }
          this.queueMemberRelink(deferred);
          this.emitUnlessEmpty({ added, updated, removed, affectedDocuments: carried });
@@ -693,7 +993,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * that changes or deletes a document, once its descriptors are reloaded,
     * so keep it cheap. Not called for an explicit `DocumentBuilder.build`,
     * which reports the documents it builds as changed whether or not they
-    * changed. A throw is logged and names none. Default: none.
+    * changed. A throw is logged and names every registered project.
+    * Default: none.
     *
     * When it is asked, a changed document still holds its previous AST and
     * is out of the index, and the documents that refer to it are unlinked.
@@ -737,7 +1038,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * change affects to a follow-up build. Default: under
     * {@link deferMemberRelink}, unless an explicit `build` calls it. Called
     * before the first await of {@link onBuildUpdate}, where
-    * `isInsideBuildUpdate` still answers for that call.
+    * `isInsideBuildUpdate` still answers for that call. A throw is logged and
+    * counts as `false`.
     */
    protected shouldDeferMemberRelink(): boolean {
       return this.deferMemberRelink && !this.documentBuilder.isInsideBuildUpdate();
@@ -745,10 +1047,12 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
 
    /**
     * Iterate the document set once, collecting URIs whose owning project is in
-    * the affected set. Override to add documents a change affects otherwise,
+    * the affected set, and those whose {@link computeProject} throws, since
+    * they may belong to it. Override to add documents a change affects otherwise,
     * such as those reached through a project's type, calling `super` to keep
     * the members. What it returns is relinked as the members are, in the
-    * build of the change or in the follow-up build.
+    * build of the change or in the follow-up build. A throw is logged, and
+    * every loaded document but the descriptors that changed is relinked.
     */
    protected collectAffectedDocuments(affectedProjectIds: ReadonlySet<string>, excludedUris: ReadonlySet<string>): URI[] {
       const result: URI[] = [];
@@ -757,8 +1061,15 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
          if (excludedUris.has(uriStr)) {
             continue;
          }
-         const owning = this.getProject(document.uri);
-         if (owning && affectedProjectIds.has(owning.id)) {
+         // `null` when the membership throws, since the document may belong
+         // to an affected project.
+         const owning = this.orFallback<TProject | undefined | null>(
+            'computeProject',
+            () => `Failed to find the ${this.conceptName()} of ${uriStr}, so it is relinked`,
+            null,
+            () => this.getProject(document.uri)
+         );
+         if (owning === null || (owning && affectedProjectIds.has(owning.id))) {
             result.push(document.uri);
          }
       }
@@ -863,6 +1174,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * in `resets`, and those already at their last phase, are reset first by a
     * {@link ProjectChangeEvent} that carries only them, so the workspace
     * manager's `onProjectsChanged` resets them as it does without the option.
+    * The documents that refer to those are relinked too, since a build may
+    * have linked them to a member's index entry from before the change.
     * An `update` with no URIs builds what is left below `Validated`, and
     * Langium relinks every document with a linking error too, without
     * reporting the members to `onUpdate` listeners as changed.
@@ -878,6 +1191,7 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * rejects.
     */
    protected async relinkMembers(uris: readonly URI[], resets: ReadonlySet<string>, token: CancellationToken): Promise<void> {
+      this.failingHooks.clear();
       const loaded: URI[] = [];
       for (const uri of uris) {
          const key = uri.toString();
@@ -908,11 +1222,30 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       try {
          const reset = loaded.filter(uri => {
             const document = this.langiumDocuments.getDocument(uri);
-            return document !== undefined && (resets.has(uri.toString()) || document.state >= this.lastPhaseOf(document));
+            return (
+               document !== undefined &&
+               (resets.has(uri.toString()) ||
+                  this.orFallback(
+                     'lastPhaseOf',
+                     () => `Failed to find the last phase of ${uri.toString()}, so it is reset`,
+                     true,
+                     () => document.state >= this.lastPhaseOf(document)
+                  ))
+            );
          });
          if (reset.length > 0) {
             reset.forEach(uri => this.linkedMembers.delete(uri.toString()));
             this.emit({ added: [], updated: [], removed: [], affectedDocuments: reset });
+            const resetKeys = new Set(reset.map(uri => uri.toString()));
+            for (const document of this.langiumDocuments.all) {
+               // One linked but not yet indexed has no references to look up, so it counts as affected.
+               if (
+                  document.state > DocumentState.ComputedScopes &&
+                  (document.state < DocumentState.IndexedReferences || this.services.workspace.IndexManager.isAffected(document, resetKeys))
+               ) {
+                  this.documentBuilder.resetToState(document, DocumentState.ComputedScopes);
+               }
+            }
          }
          this.documentBuilder.markNextReason(HYDRANIUM_BUILD_REASONS.memberRelink);
          await this.documentBuilder.update([], [], token);
@@ -939,7 +1272,13 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
             );
          } else {
             forgetTaken();
-            this.tracer.error(`Relinking ${this.conceptName()} members failed: ${describeErrorWithStack(error)}`);
+            const concept = this.orFallback(
+               'conceptName',
+               () => 'Failed to find the concept name, so it is "project"',
+               'project',
+               () => this.conceptName()
+            );
+            this.tracer.error(`Relinking ${concept} members failed: ${describeErrorWithStack(error)}`);
          }
       } finally {
          this.notifyMemberRelink<MemberRelinkFinishedEvent>(this.memberRelinkFinishedListeners, { completed });
@@ -954,7 +1293,12 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       }
    }
 
-   /** The last phase the build that carries `document` takes it to. */
+   /**
+    * The last phase the build that carries `document` takes it to. A throw is
+    * logged. Sorting the members of a change, it counts as `Validated`. For a
+    * delivered member, the delivery does not count as its last phase. In a
+    * follow-up build, the member is reset.
+    */
    protected lastPhaseOf(document: LangiumDocument): DocumentState {
       return this.documentBuilder.shouldValidateDocument(document) ? DocumentState.Validated : DocumentState.IndexedReferences;
    }
@@ -980,11 +1324,18 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
 
    /** Call each of `listeners` with `value`, each in isolation. */
    protected notifyMemberRelink<T>(listeners: ReadonlySet<(value: T) => void>, value: T): void {
+      const report = (error: unknown): void => {
+         this.tracer.error(`A member relink listener failed: ${describeErrorWithStack(error)}`);
+      };
       for (const listener of [...listeners]) {
          try {
-            listener(value);
+            const result: unknown = listener(value);
+            // An async listener rejects after this returns.
+            if (isPromiseLike(result)) {
+               Promise.resolve(result).catch(report);
+            }
          } catch (error: unknown) {
-            this.tracer.error(`A member relink listener failed: ${describeErrorWithStack(error)}`);
+            report(error);
          }
       }
    }
@@ -1017,6 +1368,11 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * The lookup is O(N) in the number of registered projects per call, but memoization
     * collapses the repeated per-description / per-node calls to one per URI per rebuild.
     * Subclasses that additionally need O(1) per unique URI can maintain a reverse index.
+    *
+    * A throw reaches the caller of {@link getProject} and is not memoized,
+    * so a reference it resolves fails to link rather than see every project,
+    * and a build that exports `target`'s symbols fails. An update logs it
+    * and relinks `target`.
     */
    protected computeProject(target: URI): TProject | undefined {
       // Direct hit on a descriptor URI is the owning project itself.
@@ -1041,7 +1397,11 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       return projectId ? this.projects.get(projectId) : undefined;
    }
 
-   /** Drop all memoized membership results. Called wherever the descriptor maps mutate. */
+   /**
+    * Drop all memoized membership results. Called wherever the descriptor
+    * maps mutate. An override adds the caches of its own. A throw is logged,
+    * and {@link membershipCache} is cleared anyway.
+    */
    protected invalidateMembershipCache(): void {
       this.membershipCache.clear();
    }
@@ -1087,11 +1447,18 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       // Copy the listener list so a listener registering or disposing
       // during iteration doesn't mutate the array we're walking.
       const snapshot = this.listeners.slice();
+      const report = (error: unknown): void => {
+         this.tracer.error(`Project change listener failed: ${describeErrorWithStack(error)}`);
+      };
       for (const listener of snapshot) {
          try {
-            listener(event);
-         } catch (error) {
-            this.tracer.error(`Project change listener failed: ${describeErrorWithStack(error)}`);
+            const result: unknown = listener(event);
+            // An async listener rejects after this returns.
+            if (isPromiseLike(result)) {
+               Promise.resolve(result).catch(report);
+            }
+         } catch (error: unknown) {
+            report(error);
          }
       }
    }

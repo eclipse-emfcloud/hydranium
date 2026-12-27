@@ -1226,6 +1226,20 @@ describe('DefaultHydraniumDocumentBuilder', () => {
          expect(events).toEqual([true]);
          expect(lines.filter(line => line.level === 'error' && line.message.includes('listener bug'))).toHaveLength(1);
       });
+
+      it('logs a listener that rejects', async () => {
+         const { logger, lines } = makeCapturingLogger();
+         const builder = new EndingBuilder(logger);
+         builder.onBuildEnded(async () => {
+            throw new Error('listener bug');
+         });
+
+         await builder.completeBuild();
+         await new Promise(resolve => setTimeout(resolve, 0));
+         expect(lines.filter(line => line.level === 'error').map(line => line.message)).toEqual([
+            expect.stringContaining('A build-ended listener failed: Error: listener bug')
+         ]);
+      });
    });
 
    describe('awaitBuilderState', () => {
