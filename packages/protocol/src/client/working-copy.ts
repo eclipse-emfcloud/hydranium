@@ -868,8 +868,14 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       const echo = open.echo;
       open.echo = undefined;
       if (echo && open === this.current) {
-         // Taken first, so an answer as new as it is what shows.
-         this.offer(open, echo, false);
+         // Taken first, so an answer as new as it is what shows. Its dirty
+         // flag is announced with the answer's, once the root is settled.
+         this.settling++;
+         try {
+            this.offer(open, echo, false);
+         } finally {
+            this.settling--;
+         }
       }
       this.settleRequest(open, answer);
       const shown = unsent && { root: rootOrUndefined(() => this.root), diagnostics: [...this.diagnostics] };

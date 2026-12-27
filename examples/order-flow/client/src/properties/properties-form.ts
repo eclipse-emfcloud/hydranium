@@ -160,6 +160,8 @@ export class PropertiesForm {
    protected modelValues = new Map<string, string>();
    /** The fields a `changed` redraw moved under a draft, which {@link markChanged} warns of. */
    protected changedUnderDraft = new Set<string>();
+   /** The model value an `edited` redraw last set per field, which a failed write moves back from. */
+   protected editedValues = new Map<string, string>();
    /** Whether {@link rebuild} has ever run — see {@link sameNames}. */
    protected built = false;
    /** Whether a document load is in flight — see {@link setLoading}. */
@@ -292,6 +294,7 @@ export class PropertiesForm {
       this.rendered = new Map();
       this.modelValues = new Map();
       this.changedUnderDraft = new Set();
+      this.editedValues = new Map();
       this.fieldsHost.replaceChildren();
       this.diagnosticsHost.replaceChildren();
       // The load of the one before, if any, is abandoned. The next sets its own.
@@ -332,11 +335,17 @@ export class PropertiesForm {
       this.modelValues = new Map(fields.map(field => [field.name, field.value]));
       for (const field of fields) {
          const moved = before.has(field.name) && before.get(field.name) !== field.value;
-         // Back to the value drawn, it is the form's own, as after a failed write.
-         if (moved && reason === 'changed' && this.rendered.get(field.name) !== field.value) {
-            this.changedUnderDraft.add(field.name);
+         // Back from the form's own edit to the value drawn, as after a failed
+         // write, it is the form's own. Another client's move back is not.
+         const undone = this.editedValues.get(field.name) === before.get(field.name) && this.rendered.get(field.name) === field.value;
+         if (moved && reason === 'changed') {
+            this.editedValues.delete(field.name);
+            if (!undone) {
+               this.changedUnderDraft.add(field.name);
+            }
          } else if (moved && reason === 'edited') {
             // The form's own edit of the field, which replaced what it warned of.
+            this.editedValues.set(field.name, field.value);
             this.changedUnderDraft.delete(field.name);
          }
       }

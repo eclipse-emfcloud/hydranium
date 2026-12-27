@@ -2966,6 +2966,36 @@ describe('WorkingCopy', () => {
       });
    });
 
+   it('announces the dirty flag of a clean echo it held once the answer is shown, so an edit made then is applied', async () => {
+      const { server, session, events } = makeCopyHarness();
+      const copy = new HeldCopy(session, events, URI_A);
+      await copy.open();
+      const gate = new Deferred<void>();
+      server.answerGate = gate.promise;
+      // The write's text reads saved, so its echo and answer read clean.
+      server.saved = server.version + 1;
+      const heard = nextUpdate(events, session.clientId);
+      const first = copy.edit(root => ({ ...root, name: 'first' }));
+      await heard;
+      let second: Promise<WorkingCopyEditOutcome> | undefined;
+      let seen: string | undefined;
+      copy.onDidChangeDirty(() => {
+         if (!copy.dirty && !second) {
+            seen = copy.root?.name;
+            second = copy.edit(root => ({ ...root, name: 'second' }));
+         }
+      });
+      server.answerGate = undefined;
+      gate.resolve();
+      await first;
+      await waitFor(() => second !== undefined);
+      expect({ second: await second, seen, server: server.root.name }).toEqual({
+         second: { status: 'applied' },
+         seen: 'first',
+         server: 'second'
+      });
+   });
+
    it('announces the dirty flag of a write answer once the answer is shown, so an edit made then is applied', async () => {
       const { server, session, events } = makeCopyHarness();
       const copy = new HeldCopy(session, events, URI_A);

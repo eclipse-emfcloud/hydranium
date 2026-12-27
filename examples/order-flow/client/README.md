@@ -171,10 +171,11 @@ an edit of the panel's moves the field, or the input shows the model again,
 since applying the draft replaces that value. A draft that already holds the new
 value warns of nothing. The note names no author, since a write of the panel's
 that answers after a switch back to the document arrives as `changed` too. A
-`changed` that moves a field back to the value drawn, as after a failed write,
-is the panel's own. A `written` answer neither sets nor clears the note, so a
-value the server computes for another field of the panel's write does not warn.
-A redraw for a field added or removed keeps every draft, written or not.
+`changed` that moves a field from an edit of the panel's back to the value
+drawn, as after a failed write, is the panel's own. Another client's move back
+warns. A `written` answer neither sets nor clears the note, so a value the
+server computes for another field of the panel's write does not warn. A redraw
+for a field added or removed keeps every draft, written or not.
 
 ## The contract with the server
 

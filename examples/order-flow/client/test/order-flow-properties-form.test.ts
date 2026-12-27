@@ -596,6 +596,17 @@ describe('PropertiesForm warning on a change under a draft', () => {
       expect(warning(form)).toBeUndefined();
    });
 
+   it('warns when another client moves the field back to the value drawn', () => {
+      const { form, input } = withDraft();
+      form.setFields([{ name: 'customerName', value: 'Grace' }], 'changed');
+      input.value = 'Alan';
+      input.emit('input');
+
+      form.setFields([{ name: 'customerName', value: 'Ada' }], 'changed');
+
+      expect(warning(form)).toBe(WARNING);
+   });
+
    it('does not warn for a draft typed after the input showed the new value', () => {
       const { form, input } = withDraft();
       form.setFields([{ name: 'customerName', value: 'Linus' }], 'changed');
