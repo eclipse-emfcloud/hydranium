@@ -143,6 +143,11 @@ export interface WorkingCopyOpen<TTransfer extends TransferElement> {
    held?: TransferDocument<TTransfer>;
    /** Takes {@link held} once it has waited {@link WorkingCopy.settleWritesMs}. */
    holdTimer?: Disposable;
+   /**
+    * The newest echo of the copy's own write out, taken with the write's
+    * answer, so {@link WorkingCopy.root} moves only with a fire.
+    */
+   echo?: TransferDocument<TTransfer>;
    /** The text version of the dirty flag last taken, so an answer built earlier does not undo a later save. */
    dirtyVersion?: number;
    /** Whether that flag came as a dirty event, which a document at its version does not undo. */
@@ -241,8 +246,8 @@ export type WorkingCopyOptions = ReplayOptions;
  *
  * - **Follows the server.** Every document the server sends replaces the
  *   snapshot at once, unless it is older, and fires {@link onDidChange}. The
- *   copy's own echo of its write out fires with the write's answer instead,
- *   however long that takes.
+ *   copy's own echo of its write out waits for the write's answer instead,
+ *   however long that takes, and is taken with it.
  *   {@link root} applies the edits of the write out on top only while the
  *   snapshot does not hold that write, as its `heldWrites` tells. From a
  *   server that reports no writes, a document sent while a request is out
@@ -284,8 +289,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
    protected readonly changeEmitter = new Emitter<WorkingCopyChangeEvent>();
    /**
     * Fires when {@link root} or {@link diagnostics} may have changed, with why.
-    * The copy's own echo of its write out changes them before its write's
-    * answer fires, and a batch that writes nothing fires only for a change.
+    * A batch whose edits change nothing fires only for a change.
     */
    readonly onDidChange: Event<WorkingCopyChangeEvent> = this.changeEmitter.event;
    protected readonly dirtyEmitter = new Emitter<void>();
@@ -620,8 +624,12 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       // An edit still queued once the bound has passed is not written to a
       // closed document.
       this.unload().forEach(edit => edit.outcome.resolve({ status: 'unavailable' }));
-      await this.session.closeDocument({ uri: this.uri });
-      this.changeEmitter.fire({ reason: 'changed' });
+      try {
+         await this.session.closeDocument({ uri: this.uri });
+      } finally {
+         // The root is gone once unloaded, so a close that fails announces it too.
+         this.changeEmitter.fire({ reason: 'changed' });
+      }
    }
 
    /**
@@ -770,8 +778,8 @@ export class WorkingCopy<TTransfer extends TransferElement> {
     * Write one batch, made on `base`, and settle its edits. The batch leaves
     * {@link root} before the server's answer is taken and the one change is
     * fired for it, since a reader would otherwise apply it again over an
-    * answer that holds or refused it. A batch that wrote nothing fires only
-    * when {@link root} or {@link diagnostics} changed.
+    * answer that holds or refused it. A batch whose edits change nothing
+    * fires only when {@link root} or {@link diagnostics} changed.
     */
    protected async writeBatch(
       open: WorkingCopyOpen<TTransfer>,
@@ -813,21 +821,24 @@ export class WorkingCopy<TTransfer extends TransferElement> {
             settle = edit => edit.outcome.reject(error);
          }
       }
-      // A batch that wrote nothing announces only a change, so a form that
-      // renders on `changed` keeps input it has not committed yet.
+      // A batch whose edits change nothing announces only a change, so a form
+      // that renders on `changed` keeps input it has not committed yet.
       const unsent = sent || failed ? undefined : { root: rootOrUndefined(() => this.root), diagnostics: [...this.diagnostics] };
       open.sending = [];
       open.sendingWrite = undefined;
       if (open.base) {
-         // The edits queued meanwhile were made over this batch, which the
-         // server may not hold. Gated on a version it still has, their write
-         // would pass and carry it.
-         if (failed) {
-            open.base = open.snapshot.model && {
-               model: open.snapshot.model.root,
-               baseVersion: open.snapshot.model.version,
-               epoch: open.snapshot.epoch
-            };
+         // The edits queued meanwhile were made over this batch, which a
+         // failed write may not have landed. A base without `onto` was made
+         // on a snapshot that holds it already.
+         const echo = open.echo;
+         if (failed && open.base.onto && echo?.model) {
+            // Its echo shows the write landed, so they stay made over it,
+            // and are reconciled against what the server holds.
+            open.base = { ...open.base, baseVersion: echo.model.version, epoch: echo.epoch, onto: undefined, unconfirmed: true };
+         } else if (failed && open.base.onto) {
+            // Made on the root the base was, without this batch's edits, so a
+            // foreign edit of a field they set since conflicts.
+            open.base = { model: open.base.onto, baseVersion: open.base.baseVersion, epoch: open.base.epoch, unconfirmed: true };
          } else if (open.base.onto && outcomes.some(isDropped)) {
             // Dropped in part over a foreign edit, so reconciled against it,
             // and measured with only the edits that were not dropped, so an
@@ -842,6 +853,12 @@ export class WorkingCopy<TTransfer extends TransferElement> {
             const dropped = { kept, seen };
             open.base = { ...open.base, model: kept, unconfirmed: true, dropped, onto: undefined };
          }
+      }
+      const echo = open.echo;
+      open.echo = undefined;
+      if (echo && open === this.current) {
+         // Taken first, so an answer as new as it is what shows.
+         this.offer(open, echo, false);
       }
       this.settleRequest(open, answer);
       const shown = unsent && { root: rootOrUndefined(() => this.root), diagnostics: [...this.diagnostics] };
@@ -1092,6 +1109,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       const unwritten = this.current?.queued ?? [];
       if (this.current) {
          this.unhold(this.current);
+         this.current.echo = undefined;
       }
       this.current = undefined;
       this.announceDirty();
@@ -1117,6 +1135,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
          return;
       }
       this.unhold(open);
+      open.echo = undefined;
       open.dirtyVersion = undefined;
       open.dirtyFromEvent = false;
       // A session that restores without diagnostics leaves the ones held
@@ -1193,11 +1212,19 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       if (!reportsWrites(event.document) && open.sending.length > 0 && this.session.isOwnEcho(event.sourceClientId)) {
          return;
       }
-      // An echo that holds the write out is announced with the write's answer,
-      // which alone can tell it `written`. Announced now, a value the server
-      // computes would show as `changed` first.
-      const echo = this.session.isOwnEcho(event.sourceClientId) && this.holdsSending(open, event.document);
-      this.offer(open, event.document, !echo);
+      // An echo that holds the write out is taken with the write's answer,
+      // which alone can tell it `written`. Taken now, a value the server
+      // computes would show first as `changed`, or with the next edit.
+      if (this.session.isOwnEcho(event.sourceClientId) && this.holdsSending(open, event.document)) {
+         this.takeDirty(open, event.document.text);
+         const kept = open.echo?.model?.version;
+         const offered = event.document.model?.version;
+         if (kept === undefined || offered === undefined || offered >= kept) {
+            open.echo = event.document;
+         }
+         return;
+      }
+      this.offer(open, event.document, true);
    }
 
    /**
@@ -1268,7 +1295,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
    /**
     * Take `document` as the new snapshot. Fires a change unless the model's
     * hash is the one held, which also means equally validated, or `announce`
-    * is false, as for a write's answers and its own echo, which
+    * is false, as for a write's answers and the echo held for it, which
     * {@link writeBatch} announces once the write's edits are off {@link root}.
     * While a write is out, it fires when {@link root} or {@link diagnostics}
     * changed instead.

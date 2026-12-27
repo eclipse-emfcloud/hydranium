@@ -333,7 +333,7 @@ class ProbeServer {
    }
 
    /** The document as it is now, with diagnostics unless a read did not ask for them. */
-   protected document(withDiagnostics = true): TransferDocument<ProbeElement> {
+   document(withDiagnostics = true): TransferDocument<ProbeElement> {
       const held = new Map<string, number>();
       for (const { clientId, write, version } of this.writes) {
          if (version <= this.modelVersion) {
@@ -808,6 +808,19 @@ describe('WorkingCopy', () => {
       expect(copy.root?.name).toBe('theirs');
    });
 
+   it('announces its root gone when its close fails', async () => {
+      const { session, events } = makeCopyHarness();
+      const copy = new WorkingCopy<ProbeElement>(session, events, URI_A);
+      await copy.open();
+      const reasons: WorkingCopyChangeReason[] = [];
+      copy.onDidChange(event => reasons.push(event.reason));
+      session.dispose();
+
+      await expect(copy.close()).rejects.toThrow();
+
+      expect({ root: copy.root, reasons }).toEqual({ root: undefined, reasons: ['changed'] });
+   });
+
    it('closes a document whose open was still under way when it was closed', async () => {
       const { server, session, events } = makeCopyHarness();
       const opened = new Deferred<void>();
@@ -1119,6 +1132,111 @@ describe('WorkingCopy', () => {
 
       await expect(written).rejects.toThrow('refused after it landed');
       expect(shown).toEqual(['edited:initial', 'changed:computed-ours']);
+   });
+
+   it("shows another client's value its merged write's echo brings first as changed, not with an edit made before the answer", async () => {
+      const { server, session, events } = makeCopyHarness();
+      const copy = new HeldCopy(session, events, URI_A);
+      await copy.open();
+      const shown: string[] = [];
+      copy.onDidChange(event => shown.push(`${event.reason}:${copy.root?.name}`));
+      server.unpushedWrite({ name: 'foreign' });
+      const answered = new Deferred<void>();
+      server.answerGate = answered.promise;
+
+      const heard = nextUpdate(events, session.clientId);
+      const first = copy.edit(root => ({ ...root, note: 'one' }));
+      await heard;
+      const second = copy.edit(root => ({ ...root, note: 'two' }));
+      expect(shown).toEqual(['edited:initial', 'edited:initial']);
+      answered.resolve();
+
+      // Made on a root without the other client's value, the second edit is reconciled with it too.
+      expect([await first, await second]).toEqual([{ status: 'merged' }, { status: 'merged' }]);
+      expect(shown).toEqual(['edited:initial', 'edited:initial', 'changed:foreign', 'changed:foreign']);
+   });
+
+   it('shows a value the server computes with the answer, not with an edit made after its echo', async () => {
+      const { server, session, events } = makeCopyHarness();
+      server.compute = root => ({ ...root, name: `computed-${root.note}` });
+      const copy = new HeldCopy(session, events, URI_A);
+      await copy.open();
+      const shown: string[] = [];
+      copy.onDidChange(event => shown.push(`${event.reason}:${copy.root?.name}`));
+      const answered = new Deferred<void>();
+      server.answerGate = answered.promise;
+
+      const heard = nextUpdate(events, session.clientId);
+      const first = copy.edit(root => ({ ...root, note: 'ours' }));
+      await heard;
+      const second = copy.edit(root => ({ ...root, note: 'again' }));
+      expect(shown).toEqual(['edited:initial', 'edited:initial']);
+      answered.resolve();
+
+      expect([await first, await second]).toEqual([{ status: 'applied' }, { status: 'applied' }]);
+      expect(shown).toEqual(['edited:initial', 'edited:initial', 'written:computed-ours', 'written:computed-again']);
+   });
+
+   it('writes an edit of the same field queued behind a write whose answer is lost after its echo showed it landed', async () => {
+      const { server, session, events } = makeCopyHarness();
+      const copy = new HeldCopy(session, events, URI_A);
+      await copy.open();
+      const answered = new Deferred<void>();
+      server.answerGate = answered.promise;
+      const heard = nextUpdate(events, session.clientId);
+      const first = copy.edit(root => ({ ...root, name: 'one' }));
+      await heard;
+      server.answerGate = undefined;
+      const queued = copy.edit(root => ({ ...root, name: 'two' }));
+
+      answered.reject(new Error('answer lost'));
+
+      await expect(first).rejects.toThrow('answer lost');
+      expect(await queued).toEqual({ status: 'applied' });
+      expect({ server: server.root.name, copy: copy.root?.name }).toEqual({ server: 'two', copy: 'two' });
+   });
+
+   it('keeps the newest of its echoes when an older one arrives after it, and shows it once the write answers', async () => {
+      const { server, session, events } = makeCopyHarness();
+      const copy = new HeldCopy(session, events, URI_A);
+      await copy.open();
+      const answered = new Deferred<void>();
+      server.answerGate = answered.promise;
+      const heard = nextUpdate(events, session.clientId);
+      const written = copy.edit(root => ({ ...root, note: 'ours' }));
+      await heard;
+      const older = server.document();
+      server.unpushedWrite({ name: 'later' });
+      await server.push(server.document(), session.clientId);
+      await server.push(older, session.clientId);
+
+      answered.resolve();
+
+      expect(await written).toEqual({ status: 'applied' });
+      expect(copy.root).toMatchObject({ name: 'later', note: 'ours' });
+   });
+
+   it('reports a conflict for an edit queued behind a write that failed, once another client wrote its field', async () => {
+      const { server, session, events } = makeCopyHarness();
+      const copy = new HeldCopy(session, events, URI_A);
+      await copy.open();
+      const reasons: WorkingCopyChangeReason[] = [];
+      copy.onDidChange(event => reasons.push(event.reason));
+      const held = new Deferred<void>();
+      server.updateGate = held.promise;
+      const first = copy.edit(root => ({ ...root, note: 'one' }));
+      await waitFor(() => server.updates === 1);
+      const queued = copy.edit(root => ({ ...root, name: 'mine' }));
+      server.updateGate = undefined;
+      await server.foreignWrite({ name: 'foreign' });
+      server.failNext = new Error('refused');
+
+      held.resolve();
+
+      await expect(first).rejects.toThrow('refused');
+      expect(await queued).toEqual({ status: 'conflict' });
+      expect(server.root.name).toBe('foreign');
+      expect(reasons).not.toContain('written');
    });
 
    it('announces a write its session made past it as changed', async () => {
@@ -1859,7 +1977,7 @@ describe('WorkingCopy', () => {
       expect(copy.root).toEqual(server.root);
    });
 
-   it("writes an edit of a dropped field made once the split write's echo shows another client's value, before the batch answers", async () => {
+   it("keeps showing a split write's dropped edit until the batch answers, so an edit of that field made then conflicts", async () => {
       const { server, session, events } = makeCopyHarness();
       const copy = new HeldCopy(session, events, URI_A);
       await copy.open();
@@ -1875,14 +1993,15 @@ describe('WorkingCopy', () => {
       answered.resolve();
       await waitFor(() => server.root.note === 'unrelated');
       await tick();
-      expect(copy.root).toMatchObject({ name: 'theirs', note: 'unrelated' });
+      // The split write's echo holds another client's value, which shows only with the answer.
+      expect(copy.root).toMatchObject({ name: 'ours', note: 'unrelated' });
 
       const retyped = copy.edit(root => ({ ...root, name: 'retyped' }));
       server.answerGate = undefined;
       split.resolve();
 
-      expect([await name, await note, await retyped]).toEqual([{ status: 'conflict' }, { status: 'merged' }, { status: 'applied' }]);
-      expect(server.root).toEqual({ $type: 'TypeOne', name: 'retyped', note: 'unrelated' });
+      expect([await name, await note, await retyped]).toEqual([{ status: 'conflict' }, { status: 'merged' }, { status: 'conflict' }]);
+      expect(server.root).toEqual({ $type: 'TypeOne', name: 'theirs', note: 'unrelated' });
       expect(copy.root).toEqual(server.root);
    });
 

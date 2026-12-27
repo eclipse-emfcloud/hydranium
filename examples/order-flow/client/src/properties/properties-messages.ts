@@ -101,12 +101,12 @@ export const PROPERTIES_WRITE_UNAVAILABLE = defineMessage(
 );
 
 /**
- * Names no author, since a write of this panel's that answers after a switch
- * back lands here too. Says that applying the draft replaces the value, since
- * it lands without a conflict.
+ * Shown on a field whose draft would replace a value that arrived while it was
+ * typed. Names no author, since a write of this panel's that answers after a
+ * switch back to the document arrives the same way.
  */
-export const PROPERTIES_CHANGED_ELSEWHERE = defineMessage(
-   'order-flow/properties/changed-elsewhere',
+export const PROPERTIES_CHANGED_UNDER_DRAFT = defineMessage(
+   'order-flow/properties/changed-under-draft',
    "'{field}' changed while you were editing it. Applying your draft replaces that value."
 );
 

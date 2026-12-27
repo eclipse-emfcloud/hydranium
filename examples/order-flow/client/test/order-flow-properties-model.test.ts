@@ -1064,10 +1064,12 @@ describe('order-flow properties model', () => {
 
       it("hands the form why it redraws, so its own write is told from another client's", async () => {
          const reasons: (WorkingCopyChangeReason | undefined)[] = [];
-         const documents = showing(undefined, undefined, { setFields: (_, reason) => reasons.push(reason) });
+         const loads: boolean[] = [];
+         const documents = showing(loading => loads.push(loading), undefined, { setFields: (_, reason) => reasons.push(reason) });
          const uri = uriOf(FULFILLMENT_PROCESS);
          documents.show(uri);
-         await waitFor(() => documents.current?.snapshot !== undefined);
+         // Loaded, not only shown: the load draws once more after its open answered.
+         await waitFor(() => loads.at(-1) === false);
          reasons.length = 0;
 
          expect(await documents.setField('name', 'Mine')).toEqual({ status: 'applied' });

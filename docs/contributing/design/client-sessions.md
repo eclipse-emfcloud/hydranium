@@ -368,15 +368,19 @@ reports `written` for the answer to a batch's write only when all of these hold:
 
 An answer skipped as older, or one a held document follows, is `changed`, as is
 every other answer, push and read, since an answer can be the only event that
-carries another client's write. The copy's own echo of the write out is taken
-unannounced, since only the answer can tell it `written`, and announcing it
-would show a value the server computes as `changed` first. It waits for the
-answer however long that takes, since a `settleWritesMs` bound would announce it
-as `changed` after all. A batch that writes nothing fires only when the root or
-the diagnostics changed, so a form that renders on `changed` keeps input it has
-not committed yet. A form that mirrors the root then takes a `written` root as
-its own edit. Comparing the root with the edit instead fails where the server
-computes values.
+carries another client's write. The copy's own echo of the write out is held
+until the answer, since only the answer can tell it `written`. Taken at once, it
+would show a value the server computes, or another client's value a merged write
+brings, as `changed` first or with the next edit. The answer, as new as the echo
+or newer, replaces it, and a write that fails takes it as `changed`. It waits
+for the answer however long that takes, since a `settleWritesMs` bound would
+announce it as `changed` after all. A batch whose edits change nothing fires
+only when the root or the diagnostics changed, so a form that renders on
+`changed` keeps input it has not committed yet. A form that mirrors the root
+then takes a `written` root as its own edit. Comparing the root with the edit
+instead fails where the server computes values. A write that fails makes the
+edits queued behind it reconcile against the root they were made on, so a field
+another client wrote meanwhile conflicts.
 
 **An ended open stays ended.** A close, a deletion, a restore that could not
 open the document again, a failed second read of the open, a read that finds

@@ -76,6 +76,12 @@
    opacity: 0.75;
 }
 
+.order-flow-properties-body .field-changed {
+   margin-top: 2px;
+   font-size: var(--theia-ui-font-size0);
+   color: var(--theia-editorWarning-foreground);
+}
+
 .order-flow-properties-body .field input {
    background: var(--theia-input-background);
    color: var(--theia-input-foreground);
