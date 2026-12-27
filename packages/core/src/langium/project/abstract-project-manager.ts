@@ -829,6 +829,14 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
             this.projects.delete(previousProjectId);
             this.projectByDescriptor.delete(uriStr);
             this.descriptorDirectories.delete(uriStr);
+            // The parse may have memoized a membership of it, which the log reads.
+            this.membershipCache.clear();
+            this.orFallback(
+               'invalidateMembershipCache',
+               () => 'Failed to drop the memoized memberships',
+               undefined,
+               () => this.invalidateMembershipCache()
+            );
             if (previousProject) {
                removed.push({ id: previousProjectId, snapshot: previousProject });
                this.orFallback(
@@ -849,6 +857,14 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
             this.projects.delete(projectId);
             this.projectByDescriptor.delete(uriStr);
             this.descriptorDirectories.delete(uriStr);
+            // A membership memoized before the removal would outlive it, and the log reads it.
+            this.membershipCache.clear();
+            this.orFallback(
+               'invalidateMembershipCache',
+               () => 'Failed to drop the memoized memberships',
+               undefined,
+               () => this.invalidateMembershipCache()
+            );
             if (snapshot) {
                removed.push({ id: projectId, snapshot });
                this.orFallback(
@@ -1326,8 +1342,9 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * Subclasses that additionally need O(1) per unique URI can maintain a reverse index.
     *
     * A throw reaches the caller of {@link getProject} and is not memoized,
-    * so a reference it resolves fails to link rather than see every project.
-    * An update logs it and relinks `target`.
+    * so a reference it resolves fails to link rather than see every project,
+    * and a build that exports `target`'s symbols fails. An update logs it
+    * and relinks `target`.
     */
    protected computeProject(target: URI): TProject | undefined {
       // Direct hit on a descriptor URI is the owning project itself.

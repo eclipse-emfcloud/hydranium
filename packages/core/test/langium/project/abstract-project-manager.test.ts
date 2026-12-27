@@ -2300,6 +2300,49 @@ describe('AbstractProjectManager with a hook that throws', () => {
       expect(mgr.seen).toEqual([undefined]);
    });
 
+   it('shows a removal log the registry without the removed project, for a deleted, invalid or renamed descriptor', async () => {
+      class RemovalRecordingManager extends FailingProjectManager {
+         readonly seen: Array<[string, string | undefined, string | undefined]> = [];
+         protected override logProjectChange(action: 'Add/Update' | 'Remove', id: string, uri: URI): void {
+            if (action === 'Remove') {
+               this.seen.push([id, this.getProjectById(id)?.id, this.getProject(URI_MEMBER_A1)?.id]);
+            }
+            super.logProjectChange(action, id, uri);
+         }
+      }
+      const removals: Array<(mgr: RemovalRecordingManager, stubs: Stubs) => Promise<void>> = [
+         (_mgr, stubs) => stubs.triggerBuildUpdate([], [URI_DESCRIPTOR_A]),
+         (mgr, stubs) => {
+            // The parse memoizes the membership after the update's first clear.
+            mgr.askedOnParse = URI_MEMBER_A1;
+            mgr.descriptors.delete(URI_DESCRIPTOR_A.toString());
+            return stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+         },
+         (mgr, stubs) => {
+            mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@2' });
+            return stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+         }
+      ];
+      const seen = [];
+      for (const remove of removals) {
+         const stubs = makeStubs([URI_DESCRIPTOR_A, URI_MEMBER_A1]);
+         const mgr = new RemovalRecordingManager(stubs);
+         mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+         mgr.discoveryUris = [URI_DESCRIPTOR_A];
+         await mgr.discoverProjects([]);
+         expect(mgr.getProject(URI_MEMBER_A1)?.id).toBe('A@1');
+
+         await remove(mgr, stubs);
+         seen.push(...mgr.seen);
+      }
+
+      expect(seen).toEqual([
+         ['A@1', undefined, undefined],
+         ['A@1', undefined, undefined],
+         ['A@1', undefined, 'A@2']
+      ]);
+   });
+
    it('drops a membership a descriptor asked for as it failed to parse', async () => {
       const { stubs, mgr } = await setup();
       mgr.askedOnParse = URI_MEMBER_A1;
