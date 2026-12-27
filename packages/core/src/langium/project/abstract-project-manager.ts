@@ -596,10 +596,10 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
                   await registering;
                }
                // An override may throw before or after `super` registered it,
-               // or register a copy.
+               // or register a copy, and a parser may return a cached project.
                const registeredId = this.projectByDescriptor.get(uriStr);
                const registered = registeredId === undefined ? undefined : this.projects.get(registeredId);
-               if (registered && registered !== previous) {
+               if (registered && (registered !== previous || registered === project)) {
                   added.push(registered.id);
                }
             }
@@ -768,10 +768,10 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
                await registering;
             }
             // An override may throw before or after `super` registered it,
-            // or register a copy.
+            // or register a copy, and a parser may return a cached project.
             const registeredId = this.projectByDescriptor.get(uriStr);
             const registered = registeredId === undefined ? undefined : this.projects.get(registeredId);
-            newProject = registered !== previousProject ? registered : undefined;
+            newProject = registered !== previousProject || registered === loaded ? registered : undefined;
          }
          if (newProject) {
             if (!previousProjectId) {

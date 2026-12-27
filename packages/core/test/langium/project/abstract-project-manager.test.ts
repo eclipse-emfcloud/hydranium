@@ -2333,6 +2333,32 @@ describe('AbstractProjectManager with a hook that throws', () => {
       }
    });
 
+   it('keeps a project whose parser returns the same instance on reload', async () => {
+      class CachingManager extends FailingProjectManager {
+         readonly parsed = new Map<string, Project | undefined>();
+         protected override async parseProjectDescriptor(uri: URI): Promise<Project | undefined> {
+            const key = uri.toString();
+            if (!this.parsed.has(key)) {
+               this.parsed.set(key, await super.parseProjectDescriptor(uri));
+            }
+            return this.parsed.get(key);
+         }
+      }
+      const stubs = makeStubs([URI_DESCRIPTOR_A]);
+      const mgr = new CachingManager(stubs);
+      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+      mgr.discoveryUris = [URI_DESCRIPTOR_A];
+      await mgr.discoverProjects([]);
+
+      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+      expect(mgr.events.map(event => [event.added, event.updated, event.removed.map(entry => entry.id)])).toEqual([
+         [['A@1'], [], []],
+         [[], ['A@1'], []]
+      ]);
+      expect(mgr.getProjectById('A@1')).toBeDefined();
+   });
+
    it('removes a project whose reload fails to register before super', async () => {
       const { stubs, mgr } = await setup();
       mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', version: '2' });
