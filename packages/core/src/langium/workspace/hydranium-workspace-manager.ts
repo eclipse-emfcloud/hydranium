@@ -628,8 +628,8 @@ export class DefaultHydraniumWorkspaceManager extends DefaultWorkspaceManager im
     * and resets each to {@link DocumentState.Changed} so the build of the update
     * that changed the project re-runs the pipeline (parse → link → validate)
     * under the new project visibility scope. Under the project manager's
-    * `deferMemberRelink`, and for the members an explicit build does not
-    * carry, its follow-up build emits them instead.
+    * `deferMemberRelink`, its follow-up build emits the members instead. It
+    * also builds the members an explicit build resets but does not carry.
     *
     * Subclasses can override for additional behaviour (e.g. logging,
     * telemetry, custom rebuild policies); call `super` to preserve the

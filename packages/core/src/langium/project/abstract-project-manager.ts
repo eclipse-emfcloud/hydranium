@@ -52,9 +52,9 @@ export interface ProjectManagerOptions extends LogNameOptions {
     * their own, queued once the build of the change has ended. The write that
     * changed the project then answers without waiting for them, and they
     * keep the links they had until that build starts. An explicit
-    * `DocumentBuilder.build`, such as workspace initialization, relinks the
-    * members it carries itself and the others in a follow-up build, with or
-    * without the option. Default `false`.
+    * `DocumentBuilder.build`, such as workspace initialization, resets them
+    * all at once, with or without the option, and leaves those it does not
+    * carry to a follow-up build. Default `false`.
     *
     * A member already below its last phase stays in the build of the change,
     * which builds it anyway. That includes every member with a linking error,
@@ -709,7 +709,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * a member that build left at `IndexedReferences` is deferred, and this
     * build validates it before the follow-up relinks it. An explicit
     * `DocumentBuilder.build` builds only its own documents, so the event
-    * carries only those and the rest are queued for a follow-up build.
+    * carries every affected one and those it does not build are queued for a
+    * follow-up build too.
     *
     * An override calls `super` before its first await, since
     * {@link shouldDeferMemberRelink} only answers for the calling build until
@@ -933,7 +934,7 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       }
       // Every document, built only on a throw: relinking too many costs time,
       // too few leaves stale links.
-      let affectedDocuments =
+      const affectedDocuments =
          this.orFallback(
             'collectAffectedDocuments',
             () => `Failed to collect the documents the ${this.conceptName()} change affects, so every document is relinked`,
@@ -941,11 +942,10 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
             () => this.collectAffectedDocuments(affectedProjectIds, excluded)
          ) ?? [...this.langiumDocuments.all].map(document => document.uri).filter(uri => !excluded.has(uri.toString()));
       if (explicitBuild) {
-         // An explicit build builds only its own, and a later update would
-         // find the registry unchanged, so a follow-up relinks the rest.
+         // The event resets every affected document, so this build links to no
+         // outdated index entry. It builds only its own, a follow-up the rest.
          const building = new Set(changed.map(uri => uri.toString()));
          this.queueMemberRelink(affectedDocuments.filter(uri => !building.has(uri.toString())));
-         affectedDocuments = affectedDocuments.filter(uri => building.has(uri.toString()));
       }
 
       if (deferRelink) {

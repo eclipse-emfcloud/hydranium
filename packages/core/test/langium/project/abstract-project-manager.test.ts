@@ -1711,7 +1711,7 @@ describe('AbstractProjectManager with deferMemberRelink', () => {
       expect(stubs.phaseListeners()).toBe(3);
    });
 
-   it('relinks the members an explicit build carries in that build, and the others in a follow-up', async () => {
+   it('resets every member in an explicit build, and builds the ones it does not carry in a follow-up', async () => {
       const { stubs, mgr, log } = await setup();
       mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'A-renamed' });
 
@@ -1723,7 +1723,7 @@ describe('AbstractProjectManager with deferMemberRelink', () => {
       await mgr.memberRelinkSettled();
 
       expect(mgr.events.map(event => event.affectedDocuments.map(uri => uri.toString()))).toEqual([
-         [URI_MEMBER_A1.toString()],
+         [URI_MEMBER_A1.toString(), URI_MEMBER_A2.toString()],
          [URI_MEMBER_A2.toString()]
       ]);
       expect(stubs.updates).toBe(1);
@@ -2491,26 +2491,26 @@ describe('AbstractProjectManager with a hook that throws', () => {
       expect(errors(stubs)).toEqual([expect.stringContaining('computeProject failed')]);
    });
 
-   it('relinks the documents an explicit build carries when a fallback widens the change, and the rest in a follow-up', async () => {
-      const cases: Array<{ hook: Hook; built: URI[]; events: string[][] }> = [
+   it('resets every document a fallback names in an explicit build, and builds the ones it does not carry in a follow-up', async () => {
+      const cases: Array<{ hook: Hook; built: URI[]; followUp: URI[] }> = [
          {
             hook: 'collectAffectedDocuments',
             built: [URI_DESCRIPTOR_A, URI_MEMBER_A1],
-            events: [[URI_MEMBER_A1.toString()], [URI_DESCRIPTOR_B.toString(), URI_MEMBER_B1.toString()].sort()]
+            followUp: [URI_DESCRIPTOR_B, URI_MEMBER_B1]
          },
          {
             hook: 'getAffectedProjects',
             built: [URI_DESCRIPTOR_A, URI_MEMBER_A1],
-            events: [[URI_MEMBER_A1.toString()], [URI_DESCRIPTOR_B.toString(), URI_MEMBER_B1.toString()].sort()]
+            followUp: [URI_DESCRIPTOR_B, URI_MEMBER_B1]
          },
          {
             // B depends on A, so it relinks too.
             hook: 'requiresMemberRebuild',
             built: [URI_DESCRIPTOR_A],
-            events: [[], [URI_DESCRIPTOR_B.toString(), URI_MEMBER_A1.toString(), URI_MEMBER_B1.toString()].sort()]
+            followUp: [URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1]
          }
       ];
-      for (const { hook, built, events } of cases) {
+      for (const { hook, built, followUp } of cases) {
          const { stubs, mgr } = await setup();
          // Unchanged, so only the fallback relinks anything.
          mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
@@ -2524,7 +2524,7 @@ describe('AbstractProjectManager with a hook that throws', () => {
          expect(
             mgr.events.map(event => event.affectedDocuments.map(uri => uri.toString()).sort()),
             hook
-         ).toEqual(events);
+         ).toEqual([[URI_DESCRIPTOR_B, URI_MEMBER_A1, URI_MEMBER_B1], followUp].map(uris => uris.map(uri => uri.toString()).sort()));
          expect(stubs.updates, hook).toBe(1);
       }
    });
