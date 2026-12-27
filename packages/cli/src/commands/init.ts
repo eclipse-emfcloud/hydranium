@@ -15,10 +15,11 @@ import { editingHeads, INIT_HOSTS, type InitHost, isInitHost, isTheiaHost } from
 import { buildInitTemplates, readFrameworkVersion, workspaceRootPins } from './init-templates.js';
 import { kebab } from './kebab.js';
 import {
+   coveringWorkspaceEntry,
    createNodeWorkspaceProbe,
    detectWorkspace,
+   excludingWorkspaceEntries,
    parseNpmVersion,
-   workspaceGlobCovers,
    type JsonValue,
    type WorkspaceDetection,
    type WorkspaceProbe
@@ -74,7 +75,7 @@ export interface InitMemberPlacement {
 export function memberPlacements(detection: WorkspaceDetection, members: readonly InitMember[]): readonly InitMemberPlacement[] {
    return members.map(member => {
       const memberPath = `${detection.targetPath}/${member}`;
-      return { path: memberPath, coveredBy: detection.workspaces.find(glob => workspaceGlobCovers(glob, memberPath)) };
+      return { path: memberPath, coveredBy: coveringWorkspaceEntry(detection.workspaces, memberPath) };
    });
 }
 
@@ -687,6 +688,12 @@ export function runInit(options: InitCommandOptions): void {
       if (uncovered.length > 0) {
          write(`  Add ${uncovered.length === 1 ? 'this' : 'these'} to "workspaces" in ${path.join(detection.rootDir, 'package.json')}:\n`);
          write(`${uncovered.map(placement => `    "${placement.path}"`).join(',\n')}\n`);
+         const exclusions = new Set(uncovered.flatMap(placement => excludingWorkspaceEntries(detection.workspaces, placement.path)));
+         if (exclusions.size > 0) {
+            const names = [...exclusions].map(entry => `"${entry}"`).join(', ');
+            write(`  Put ${uncovered.length === 1 ? 'it' : 'them'} after ${names}, or npm keeps excluding what that matches.\n`);
+            write('  npm then drops the exclusion entirely, so check which other packages it kept out.\n');
+         }
       }
       for (const placement of placements.filter(candidate => candidate.coveredBy !== undefined)) {
          write(`  ${placement.path} is already covered by the "${placement.coveredBy}" workspaces entry.\n`);

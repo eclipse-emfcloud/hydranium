@@ -221,69 +221,107 @@ function readWorkspaces(rootDir: string, probe: WorkspaceProbe): string[] {
    return manifest.workspaces.filter((entry): entry is string => typeof entry === 'string');
 }
 
-/** Match one path segment against a glob segment, where `*` stands for "any run of non-separator". */
-function segmentMatches(glob: string, segment: string): boolean {
-   const source = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
-   return new RegExp(`^${source}$`).test(segment);
+/** A `workspaces` entry without its `!` markers and leading `./`, as npm matches it. */
+function workspaceGlobPattern(entry: string): string {
+   return entry.replace(/^!+/, '').replace(/^\.?\/+/, '');
+}
+
+/** True when the glob of a `workspaces` entry covers a repo-relative path. */
+export function workspaceGlobCovers(entry: string, relativePath: string): boolean {
+   // The trailing slash lets a closing `**` match zero segments, as it does in npm.
+   return path.posix.matchesGlob(`${relativePath}/`, workspaceGlobPattern(entry));
 }
 
 /**
- * True when a `workspaces` glob covers a repo-relative path.
- *
- * `**` is treated as covering any run of segments. Deliberately no glob
- * dependency: npm's own set is small, and a wrong answer here only costs a
- * printed hint that turns out to be unnecessary.
+ * Sort `workspaces` entries into inclusions and exclusions by npm's rule: an
+ * exclusion holds wherever it is listed, unless it matches a later inclusion's
+ * own glob, which cancels it entirely. An inclusion whose glob a remaining
+ * exclusion matches is dropped. Applying entries in order instead would count
+ * packages npm does not install.
  */
-export function workspaceGlobCovers(glob: string, relativePath: string): boolean {
-   const globSegments = glob.split('/').filter(segment => segment.length > 0);
-   const pathSegments = relativePath.split('/').filter(segment => segment.length > 0);
-   const matches = (globIndex: number, pathIndex: number): boolean => {
-      if (globIndex === globSegments.length) {
-         return pathIndex === pathSegments.length;
+function resolveWorkspaceEntries(workspaces: readonly string[]): { included: string[]; excluded: string[] } {
+   const excludes = (exclusion: string, entry: string): boolean =>
+      path.posix.matchesGlob(workspaceGlobPattern(entry), workspaceGlobPattern(exclusion));
+   const included: string[] = [];
+   let excluded: string[] = [];
+   for (const entry of workspaces) {
+      const markers = entry.length - entry.replace(/^!+/, '').length;
+      if (markers % 2 === 1) {
+         excluded.push(entry);
+      } else {
+         excluded = excluded.filter(exclusion => !excludes(exclusion, entry));
+         included.push(entry);
       }
-      if (globSegments[globIndex] === '**') {
-         for (let skip = pathIndex; skip <= pathSegments.length; skip += 1) {
-            if (matches(globIndex + 1, skip)) {
-               return true;
-            }
-         }
-         return false;
-      }
-      return (
-         pathIndex < pathSegments.length &&
-         segmentMatches(globSegments[globIndex], pathSegments[pathIndex]) &&
-         matches(globIndex + 1, pathIndex + 1)
-      );
-   };
-   return matches(0, 0);
+   }
+   return { included: included.filter(entry => !excluded.some(exclusion => excludes(exclusion, entry))), excluded };
+}
+
+/** The exclusions among the `workspaces` entries that keep a repo-relative path out. */
+export function excludingWorkspaceEntries(workspaces: readonly string[], relativePath: string): string[] {
+   return resolveWorkspaceEntries(workspaces).excluded.filter(entry => workspaceGlobCovers(entry, relativePath));
+}
+
+/** The `workspaces` entry that makes a repo-relative path a member, if any. */
+export function coveringWorkspaceEntry(workspaces: readonly string[], relativePath: string): string | undefined {
+   return excludingWorkspaceEntries(workspaces, relativePath).length > 0
+      ? undefined
+      : resolveWorkspaceEntries(workspaces).included.find(entry => workspaceGlobCovers(entry, relativePath));
+}
+
+/** The subdirectories a wildcard may name, without installed dependencies. */
+function workspaceChildren(directory: string, probe: WorkspaceProbe): string[] {
+   return probe.listDirectories(directory).filter(name => name !== 'node_modules');
 }
 
 /**
- * Expand a `workspaces` glob to the directories it currently names.
+ * Expand a `workspaces` entry to the directories it currently names.
  *
- * `**` is not expanded — it returns nothing rather than walking an unbounded
- * tree, because the only caller is scope inference, which a partial sample
- * answers just as well.
+ * shortcut: a brace group holding a `/` names nothing here, expand braces
+ * before splitting if a workspace needs one.
  */
-function expandWorkspaceGlob(rootDir: string, glob: string, probe: WorkspaceProbe): string[] {
-   const segments = glob.split('/').filter(segment => segment.length > 0);
+function expandWorkspaceGlob(rootDir: string, entry: string, probe: WorkspaceProbe): string[] {
+   const segments = workspaceGlobPattern(entry)
+      .split('/')
+      .filter(segment => segment.length > 0);
    let directories = [rootDir];
    for (const segment of segments) {
       if (segment === '**') {
-         return [];
+         // Set iteration visits the children added during the walk. Keep the
+         // starting directories too, since the glob can match zero segments.
+         const descendants = new Set(directories);
+         for (const directory of descendants) {
+            for (const name of workspaceChildren(directory, probe)) {
+               // As in npm, only a segment that spells out the dot names a hidden directory.
+               if (!name.startsWith('.')) {
+                  descendants.add(path.join(directory, name));
+               }
+            }
+         }
+         directories = [...descendants];
+         continue;
       }
-      if (!segment.includes('*')) {
+      if (!/[*?[{(]/.test(segment)) {
          directories = directories.map(directory => path.join(directory, segment));
          continue;
       }
       directories = directories.flatMap(directory =>
-         probe
-            .listDirectories(directory)
-            .filter(name => segmentMatches(segment, name))
+         workspaceChildren(directory, probe)
+            .filter(name => path.posix.matchesGlob(name, segment))
             .map(name => path.join(directory, name))
       );
    }
    return directories;
+}
+
+/** The manifests of the packages npm treats as workspace members. */
+function memberManifests(rootDir: string, workspaces: readonly string[], probe: WorkspaceProbe): JsonValue[] {
+   const { included, excluded } = resolveWorkspaceEntries(workspaces);
+   const members = new Set(included.flatMap(entry => expandWorkspaceGlob(rootDir, entry, probe)));
+   members.delete(rootDir);
+   return [...members]
+      .filter(directory => !excluded.some(entry => workspaceGlobCovers(entry, posixRelative(rootDir, directory))))
+      .map(directory => probe.readJson(path.join(directory, 'package.json')))
+      .filter(isJsonObject);
 }
 
 /**
@@ -295,17 +333,19 @@ function expandWorkspaceGlob(rootDir: string, glob: string, probe: WorkspaceProb
  * unanimous scope: a split verdict is exactly the case where a prompt should
  * ask rather than a heuristic should pick.
  */
-export function inferPackageScope(rootDir: string, workspaces: readonly string[], probe: WorkspaceProbe): string | undefined {
+export function inferPackageScope(
+   rootDir: string,
+   workspaces: readonly string[],
+   probe: WorkspaceProbe,
+   manifests = memberManifests(rootDir, workspaces, probe)
+): string | undefined {
    const scopes = new Set<string>();
-   for (const glob of workspaces) {
-      for (const directory of expandWorkspaceGlob(rootDir, glob, probe)) {
-         const manifest = probe.readJson(path.join(directory, 'package.json'));
-         if (!isJsonObject(manifest) || typeof manifest.name !== 'string') {
-            continue;
-         }
-         const scope = manifest.name.startsWith('@') ? manifest.name.split('/')[0] : '';
-         scopes.add(scope);
+   for (const manifest of manifests) {
+      if (!isJsonObject(manifest) || typeof manifest.name !== 'string') {
+         continue;
       }
+      const scope = manifest.name.startsWith('@') ? manifest.name.split('/')[0] : '';
+      scopes.add(scope);
    }
    scopes.delete('');
    return scopes.size === 1 ? [...scopes][0] : undefined;
@@ -420,19 +460,24 @@ export function parseNpmVersion(spec: string | undefined): string | undefined {
  * older npm and only installs a second `vitest`, which a strict peer install
  * refuses.
  */
-export function workspaceDeclaresVitestFrom41(rootDir: string, workspaces: readonly string[], probe: WorkspaceProbe): boolean {
-   const directories = [rootDir, ...workspaces.flatMap(glob => expandWorkspaceGlob(rootDir, glob, probe))];
-   return directories.some(directory => {
-      const manifest = probe.readJson(path.join(directory, 'package.json'));
-      return (
-         isJsonObject(manifest) &&
-         ['dependencies', 'devDependencies'].some(field => {
-            const block = manifest[field];
-            const range = isJsonObject(block) ? block.vitest : undefined;
-            return typeof range === 'string' && startsFromVitest41(range);
-         })
-      );
-   });
+export function workspaceDeclaresVitestFrom41(
+   rootDir: string,
+   workspaces: readonly string[],
+   probe: WorkspaceProbe,
+   manifests = memberManifests(rootDir, workspaces, probe)
+): boolean {
+   return declaresVitestFrom41(probe.readJson(path.join(rootDir, 'package.json'))) || manifests.some(declaresVitestFrom41);
+}
+
+function declaresVitestFrom41(manifest: JsonValue | undefined): boolean {
+   return (
+      isJsonObject(manifest) &&
+      ['dependencies', 'devDependencies'].some(field => {
+         const block = manifest[field];
+         const range = isJsonObject(block) ? block.vitest : undefined;
+         return typeof range === 'string' && startsFromVitest41(range);
+      })
+   );
 }
 
 /**
@@ -478,17 +523,18 @@ export function detectWorkspace(targetDir: string, probe: WorkspaceProbe): Works
       return undefined;
    }
    const base = findBaseTsconfig(rootDir, probe);
+   const members = memberManifests(rootDir, workspaces, probe);
    return {
       rootDir,
       workspaces,
       targetPath,
-      scope: inferPackageScope(rootDir, workspaces, probe),
+      scope: inferPackageScope(rootDir, workspaces, probe, members),
       baseTsconfig: base && posixRelative(absoluteTarget, path.join(rootDir, base.file)),
       baseCompilerOptions: base?.compilerOptions,
       printWidth: findFormatterPrintWidth(rootDir, probe),
       eslintConfig: findEslintConfig(rootDir, probe),
       oxlintConfig: findOxlintConfig(rootDir, probe),
       packageManagerNpm: findPackageManagerNpm(rootDir, probe),
-      declaresVitestFrom41: workspaceDeclaresVitestFrom41(rootDir, workspaces, probe)
+      declaresVitestFrom41: workspaceDeclaresVitestFrom41(rootDir, workspaces, probe, members)
    };
 }
