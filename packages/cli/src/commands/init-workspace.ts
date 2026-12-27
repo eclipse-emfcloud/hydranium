@@ -256,12 +256,16 @@ function resolveWorkspaceEntries(workspaces: readonly string[]): { included: str
    return { included: included.filter(entry => !excluded.some(exclusion => excludes(exclusion, entry))), excluded };
 }
 
+/** The exclusions among the `workspaces` entries that keep a repo-relative path out. */
+export function excludingWorkspaceEntries(workspaces: readonly string[], relativePath: string): string[] {
+   return resolveWorkspaceEntries(workspaces).excluded.filter(entry => workspaceGlobCovers(entry, relativePath));
+}
+
 /** The `workspaces` entry that makes a repo-relative path a member, if any. */
 export function coveringWorkspaceEntry(workspaces: readonly string[], relativePath: string): string | undefined {
-   const { included, excluded } = resolveWorkspaceEntries(workspaces);
-   return excluded.some(entry => workspaceGlobCovers(entry, relativePath))
+   return excludingWorkspaceEntries(workspaces, relativePath).length > 0
       ? undefined
-      : included.find(entry => workspaceGlobCovers(entry, relativePath));
+      : resolveWorkspaceEntries(workspaces).included.find(entry => workspaceGlobCovers(entry, relativePath));
 }
 
 /** The subdirectories a wildcard may name, without installed dependencies. */

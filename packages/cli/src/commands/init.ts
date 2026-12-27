@@ -18,6 +18,7 @@ import {
    coveringWorkspaceEntry,
    createNodeWorkspaceProbe,
    detectWorkspace,
+   excludingWorkspaceEntries,
    parseNpmVersion,
    type JsonValue,
    type WorkspaceDetection,
@@ -687,6 +688,12 @@ export function runInit(options: InitCommandOptions): void {
       if (uncovered.length > 0) {
          write(`  Add ${uncovered.length === 1 ? 'this' : 'these'} to "workspaces" in ${path.join(detection.rootDir, 'package.json')}:\n`);
          write(`${uncovered.map(placement => `    "${placement.path}"`).join(',\n')}\n`);
+         const exclusions = new Set(uncovered.flatMap(placement => excludingWorkspaceEntries(detection.workspaces, placement.path)));
+         if (exclusions.size > 0) {
+            const names = [...exclusions].map(entry => `"${entry}"`).join(', ');
+            write(`  Put ${uncovered.length === 1 ? 'it' : 'them'} after ${names}, or npm keeps excluding what that matches.\n`);
+            write('  npm then drops the exclusion entirely, so check which other packages it kept out.\n');
+         }
       }
       for (const placement of placements.filter(candidate => candidate.coveredBy !== undefined)) {
          write(`  ${placement.path} is already covered by the "${placement.coveredBy}" workspaces entry.\n`);

@@ -1772,6 +1772,26 @@ describe('runInit --monorepo', () => {
       expect(scaffold().output).toContain('    "packages/bookstore/protocol",\n    "packages/bookstore/server"\n');
    });
 
+   it('says an entry for an excluded package goes after the exclusion', () => {
+      const rootManifest = path.join(ROOT, 'package.json');
+      const workspaces = ['packages/**', '!packages/bookstore/**'];
+      const excluding: Record<string, JsonValue> = { ...TREE, [rootManifest]: { name: 'repo-root', workspaces } };
+      const lines: string[] = [];
+      runInit({
+         targetDir: TARGET,
+         name: 'Bookstore',
+         monorepo: true,
+         probe: { ...probe, readJson: filePath => excluding[filePath] },
+         write: line => lines.push(line),
+         __writeFilesForTest: () => undefined
+      });
+      expect(lines.join('')).toContain(
+         '    "packages/bookstore/protocol",\n    "packages/bookstore/server"\n' +
+            '  Put them after "!packages/bookstore/**", or npm keeps excluding what that matches.\n'
+      );
+      expect(scaffold().output).not.toContain('keeps excluding');
+   });
+
    it('runs the next steps from the workspace root, naming the server by --prefix', () => {
       const { output } = scaffold();
       expect(output).toContain(`  cd ${ROOT}\n  npm install\n  npm --prefix packages/bookstore/server run build`);
