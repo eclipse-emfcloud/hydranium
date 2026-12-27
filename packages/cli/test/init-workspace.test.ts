@@ -306,6 +306,18 @@ describe('workspaceDeclaresVitestFrom41', () => {
       expect(declares('~4.1.10', 'dependencies')).toBe(true);
    });
 
+   it.each([
+      [['packages/**'], 'packages/group/one', true],
+      [['packages/**/one'], 'packages/one', true],
+      [['packages/*', '!packages/one'], 'packages/one', false],
+      [['packages/**', '!packages/group/**'], 'packages/group/one', false],
+      [['packages/*', '!packages/one', 'packages/one'], 'packages/one', true],
+      [['**'], 'packages/node_modules/one', false]
+   ] as const)('checks %s for a vitest declaration in %s', (workspaces, directory, expected) => {
+      const probe = fakeProbe({ [`${directory}/package.json`]: { devDependencies: { vitest: '~4.1.10' } } });
+      expect(workspaceDeclaresVitestFrom41(ROOT, workspaces, probe)).toBe(expected);
+   });
+
    it('is false for a workspace without vitest', () => {
       expect(workspaceDeclaresVitestFrom41(ROOT, ['packages/*'], fakeProbe({ 'package.json': { workspaces: ['packages/*'] } }))).toBe(
          false
