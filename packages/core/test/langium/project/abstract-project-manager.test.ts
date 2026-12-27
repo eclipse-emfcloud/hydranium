@@ -1711,23 +1711,23 @@ describe('AbstractProjectManager with deferMemberRelink', () => {
       expect(stubs.phaseListeners()).toBe(3);
    });
 
-   it('relinks members in the build of the change when that build is an explicit build', async () => {
+   it('relinks the members an explicit build carries in that build, and the others in a follow-up', async () => {
       const { stubs, mgr, log } = await setup();
       mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'A-renamed' });
 
       // As the real builder, it answers only until the listeners' first await.
       stubs.insideBuildUpdate = true;
-      const build = stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+      const build = stubs.triggerBuildUpdate([URI_DESCRIPTOR_A, URI_MEMBER_A1], []);
       stubs.insideBuildUpdate = false;
       await build;
       await mgr.memberRelinkSettled();
 
-      expect(mgr.events[0].affectedDocuments.map(uri => uri.toString()).sort()).toEqual([
-         URI_MEMBER_A1.toString(),
-         URI_MEMBER_A2.toString()
+      expect(mgr.events.map(event => event.affectedDocuments.map(uri => uri.toString()))).toEqual([
+         [URI_MEMBER_A1.toString()],
+         [URI_MEMBER_A2.toString()]
       ]);
-      expect(stubs.updates).toBe(0);
-      expect(log).toEqual([]);
+      expect(stubs.updates).toBe(1);
+      expect(log).toEqual(['started Element2.a', 'finished completed=true']);
    });
 
    it('takes every change made before the follow-up build starts into that one build', async () => {
@@ -2491,21 +2491,42 @@ describe('AbstractProjectManager with a hook that throws', () => {
       expect(errors(stubs)).toEqual([expect.stringContaining('computeProject failed')]);
    });
 
-   it('relinks the documents an explicit build carries when collecting them throws, and the rest in a follow-up', async () => {
-      const { stubs, mgr } = await setup();
-      mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'renamed' });
-      mgr.failing = 'collectAffectedDocuments';
-      stubs.insideBuildUpdate = true;
+   it('relinks the documents an explicit build carries when a fallback widens the change, and the rest in a follow-up', async () => {
+      const cases: Array<{ hook: Hook; built: URI[]; events: string[][] }> = [
+         {
+            hook: 'collectAffectedDocuments',
+            built: [URI_DESCRIPTOR_A, URI_MEMBER_A1],
+            events: [[URI_MEMBER_A1.toString()], [URI_DESCRIPTOR_B.toString(), URI_MEMBER_B1.toString()].sort()]
+         },
+         {
+            hook: 'getAffectedProjects',
+            built: [URI_DESCRIPTOR_A, URI_MEMBER_A1],
+            events: [[URI_MEMBER_A1.toString()], [URI_DESCRIPTOR_B.toString(), URI_MEMBER_B1.toString()].sort()]
+         },
+         {
+            // B depends on A, so it relinks too.
+            hook: 'requiresMemberRebuild',
+            built: [URI_DESCRIPTOR_A],
+            events: [[], [URI_DESCRIPTOR_B.toString(), URI_MEMBER_A1.toString(), URI_MEMBER_B1.toString()].sort()]
+         }
+      ];
+      for (const { hook, built, events } of cases) {
+         const { stubs, mgr } = await setup();
+         // Unchanged, so only the fallback relinks anything.
+         mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+         mgr.failing = hook;
+         stubs.insideBuildUpdate = true;
 
-      await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A, URI_MEMBER_A1], []);
-      stubs.insideBuildUpdate = false;
-      await mgr.memberRelinkSettled();
+         await stubs.triggerBuildUpdate(built, []);
+         stubs.insideBuildUpdate = false;
+         await mgr.memberRelinkSettled();
 
-      expect(mgr.events.map(event => event.affectedDocuments.map(uri => uri.toString()).sort())).toEqual([
-         [URI_MEMBER_A1.toString()],
-         [URI_DESCRIPTOR_B.toString(), URI_MEMBER_B1.toString()].sort()
-      ]);
-      expect(stubs.updates).toBe(1);
+         expect(
+            mgr.events.map(event => event.affectedDocuments.map(uri => uri.toString()).sort()),
+            hook
+         ).toEqual(events);
+         expect(stubs.updates, hook).toBe(1);
+      }
    });
 
    it('logs an async change log that rejects', async () => {

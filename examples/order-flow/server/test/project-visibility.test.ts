@@ -320,6 +320,36 @@ describe('order-flow projects after a descriptor change', () => {
       expect(totalTypeName()).toBe('Money');
    });
 
+   it('leaves every document built and indexed after an explicit build whose fallback names every project', async () => {
+      class ThrowingDependents extends OrderFlowProjectManager {
+         protected override getAffectedProjects(): readonly string[] {
+            throw new Error('getAffectedProjects failed');
+         }
+      }
+      const { harness, workspace, dispose } = await makeScratchWorkspaceHarness(undefined, {
+         extraSharedModules: [{ workspace: { ProjectManager: (services: OrderFlowSharedServices) => new ThrowingDependents(services) } }]
+      });
+      onTestFinished(() => dispose());
+      const documents = harness.shared.workspace.LangiumDocuments;
+      const moneyEntries = (): number =>
+         harness.shared.workspace.IndexManager.allElements()
+            .filter(description => description.name === 'Money')
+            .count();
+      const before = moneyEntries();
+      expect(before).toBeGreaterThan(0);
+
+      await harness.shared.workspace.DocumentBuilder.build(
+         [documents.getDocument(URI.file(workspace.resolve(WORKSPACE_FILES.ordersDomain)))!],
+         {
+            validation: true
+         }
+      );
+      await harness.shared.workspace.ProjectManager.memberRelinkSettled();
+
+      expect(documents.all.filter(document => document.state < DocumentState.Validated).count()).toBe(0);
+      expect(moneyEntries()).toBe(before);
+   });
+
    it('registers a descriptor created by an update in that update', async () => {
       const { harness, workspace, dispose } = await makeScratchWorkspaceHarness();
       onTestFinished(() => dispose());

@@ -52,8 +52,9 @@ export interface ProjectManagerOptions extends LogNameOptions {
     * their own, queued once the build of the change has ended. The write that
     * changed the project then answers without waiting for them, and they
     * keep the links they had until that build starts. An explicit
-    * `DocumentBuilder.build`, such as workspace initialization, keeps them in
-    * the build of the change, as without the option. Default `false`.
+    * `DocumentBuilder.build`, such as workspace initialization, relinks the
+    * members it carries itself and the others in a follow-up build, with or
+    * without the option. Default `false`.
     *
     * A member already below its last phase stays in the build of the change,
     * which builds it anyway. That includes every member with a linking error,
@@ -706,7 +707,9 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * is the one of the build that last carried each member, since this
     * build's phases have not started yet. If validation was turned on since,
     * a member that build left at `IndexedReferences` is deferred, and this
-    * build validates it before the follow-up relinks it.
+    * build validates it before the follow-up relinks it. An explicit
+    * `DocumentBuilder.build` builds only its own documents, so the event
+    * carries only those and the rest are queued for a follow-up build.
     *
     * An override calls `super` before its first await, since
     * {@link shouldDeferMemberRelink} only answers for the calling build until
@@ -930,22 +933,19 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       }
       // Every document, built only on a throw: relinking too many costs time,
       // too few leaves stale links.
-      let affectedDocuments = this.orFallback(
-         'collectAffectedDocuments',
-         () => `Failed to collect the documents the ${this.conceptName()} change affects, so every document is relinked`,
-         undefined,
-         () => this.collectAffectedDocuments(affectedProjectIds, excluded)
-      );
-      if (!affectedDocuments) {
-         const every = [...this.langiumDocuments.all].map(document => document.uri).filter(uri => !excluded.has(uri.toString()));
-         affectedDocuments = every;
-         if (explicitBuild) {
-            // An explicit build builds only its own, and a later update would
-            // find the registry unchanged, so a follow-up relinks the rest.
-            const building = new Set(changed.map(uri => uri.toString()));
-            affectedDocuments = every.filter(uri => building.has(uri.toString()));
-            this.queueMemberRelink(every.filter(uri => !building.has(uri.toString())));
-         }
+      let affectedDocuments =
+         this.orFallback(
+            'collectAffectedDocuments',
+            () => `Failed to collect the documents the ${this.conceptName()} change affects, so every document is relinked`,
+            undefined,
+            () => this.collectAffectedDocuments(affectedProjectIds, excluded)
+         ) ?? [...this.langiumDocuments.all].map(document => document.uri).filter(uri => !excluded.has(uri.toString()));
+      if (explicitBuild) {
+         // An explicit build builds only its own, and a later update would
+         // find the registry unchanged, so a follow-up relinks the rest.
+         const building = new Set(changed.map(uri => uri.toString()));
+         this.queueMemberRelink(affectedDocuments.filter(uri => !building.has(uri.toString())));
+         affectedDocuments = affectedDocuments.filter(uri => building.has(uri.toString()));
       }
 
       if (deferRelink) {
@@ -1049,8 +1049,6 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * the members. What it returns is relinked as the members are, in the
     * build of the change or in the follow-up build. A throw is logged, and
     * every loaded document but the descriptors that changed is relinked.
-    * When an explicit `build` calls it, a follow-up build relinks those it
-    * does not carry.
     */
    protected collectAffectedDocuments(affectedProjectIds: ReadonlySet<string>, excludedUris: ReadonlySet<string>): URI[] {
       const result: URI[] = [];
