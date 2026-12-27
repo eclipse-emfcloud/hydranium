@@ -466,7 +466,9 @@ export class WorkingCopy<TTransfer extends TransferElement> {
     * Queue `change` for the next write. The edit shows in {@link root} at once.
     * Resolves to the outcome of the write that carried it, and rejects when
     * that write fails for another reason than a conflict, as with a
-    * `DocumentSyntaxError` while the document does not parse. Rejects with a
+    * `DocumentSyntaxError` while the document does not parse. After a write
+    * whose answer was lost, it rejects with the error of the read that tells
+    * whether that write landed, when that read fails. Rejects with a
     * `DocumentNotOpenError` when the copy follows no document, and with what
     * `change` throws on {@link root}, queueing nothing. A change that throws
     * only on a later root rejects every edit of the write that carries it.
@@ -808,31 +810,37 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       let own = false;
       let sent = false;
       let outcomes: (WorkingCopyEditOutcome | Promise<never>)[] = [];
-      const measured = base?.ifLanded ? await this.baseOnLanding(open, base, base.ifLanded) : base;
       open.snapshotRequests++;
-      if (measured) {
+      if (base) {
          try {
-            // The server keeps the other client's value of a field a lost edit
-            // wrote, so an edit of it conflicts, a revert included.
-            const lost = writesDropped(batch, measured.dropped, this.replayOptions);
-            const written = batch.filter((_, index) => !lost[index]);
-            const roots = written.reduce((made, edit) => [...made, edit.change(made[made.length - 1])], [measured.model]);
-            let writtenOutcomes: (WorkingCopyEditOutcome | Promise<never>)[] = written.map(() => ({ status: 'unchanged' }));
-            // Written anyway, a batch that changes nothing would make the text dirty.
-            if (compare(measured.model, roots[written.length]).length > 0) {
-               sent = true;
-               const reconciled = await this.reconcile(open, measured, roots[written.length], true);
-               answer = reconciled.answer;
-               own = reconciled.own === true;
-               writtenOutcomes = writtenOutcomes.map(() => this.toEditOutcome(reconciled.outcome));
-               if (reconciled.outcome.status === 'conflict' && written.length > 1 && answer && TransferDocument.isLoaded(answer)) {
-                  ({ answer, outcomes: writtenOutcomes } = await this.splitConflict(open, roots, answer));
+            // Absent once the open ended during the read, so the edits stay
+            // unavailable. A failed read rejects them, since nothing tells
+            // what they would replace.
+            const measured = base.ifLanded ? await this.baseOnLanding(open, base, base.ifLanded) : base;
+            if (measured) {
+               // The server keeps the other client's value of a field a lost
+               // edit wrote, so an edit of it conflicts, a revert included.
+               const lost = writesDropped(batch, measured.dropped, this.replayOptions);
+               const written = batch.filter((_, index) => !lost[index]);
+               const roots = written.reduce((made, edit) => [...made, edit.change(made[made.length - 1])], [measured.model]);
+               let writtenOutcomes: (WorkingCopyEditOutcome | Promise<never>)[] = written.map(() => ({ status: 'unchanged' }));
+               // Written anyway, a batch that changes nothing would make the
+               // text dirty.
+               if (compare(measured.model, roots[written.length]).length > 0) {
+                  sent = true;
+                  const reconciled = await this.reconcile(open, measured, roots[written.length], true);
+                  answer = reconciled.answer;
+                  own = reconciled.own === true;
+                  writtenOutcomes = writtenOutcomes.map(() => this.toEditOutcome(reconciled.outcome));
+                  if (reconciled.outcome.status === 'conflict' && written.length > 1 && answer && TransferDocument.isLoaded(answer)) {
+                     ({ answer, outcomes: writtenOutcomes } = await this.splitConflict(open, roots, answer));
+                  }
                }
+               let next = 0;
+               outcomes = batch.map((_, index) => (lost[index] ? { status: 'conflict' } : writtenOutcomes[next++]));
+               settle = (edit, index) => edit.outcome.resolve(outcomes[index]);
+               failed = false;
             }
-            let next = 0;
-            outcomes = batch.map((_, index) => (lost[index] ? { status: 'conflict' } : writtenOutcomes[next++]));
-            settle = (edit, index) => edit.outcome.resolve(outcomes[index]);
-            failed = false;
          } catch (error: unknown) {
             settle = edit => edit.outcome.reject(error);
          }
@@ -871,7 +879,9 @@ export class WorkingCopy<TTransfer extends TransferElement> {
             // on, which a document taken during the write may have moved past
             // the batch's.
             const onto = open.base.onto;
-            const kept = keptOf(batch, outcomes, onto);
+            // A failed split write that a document shows landed kept its
+            // edits.
+            const kept = keptOf(batch, outcomes, onto, outcome => isDropped(outcome) && !(landed?.model && !('status' in outcome)));
             // What the user saw but for a run-out's edits, which set no value.
             const seen = keptOf(batch, outcomes, onto, outcome => isDropped(outcome) && !isLost(outcome));
             const dropped = { kept, seen };
@@ -902,21 +912,29 @@ export class WorkingCopy<TTransfer extends TransferElement> {
 
    /**
     * `base` measured on the root with the failed write it waits on when a read
-    * shows that write landed, and on the root before it otherwise, as when
-    * the read fails.
+    * shows that write landed, and on the root before it otherwise. The copy
+    * takes the read as it takes any answer. Resolves to `undefined` once the
+    * open ended, as when the read finds the file gone, and rejects with the
+    * read's error.
     */
    protected async baseOnLanding(
       open: WorkingCopyOpen<TTransfer>,
       base: NonNullable<WorkingCopyOpen<TTransfer>['base']>,
       ifLanded: NonNullable<NonNullable<WorkingCopyOpen<TTransfer>['base']>['ifLanded']>
-   ): Promise<NonNullable<WorkingCopyOpen<TTransfer>['base']>> {
+   ): Promise<WorkingCopyOpen<TTransfer>['base']> {
       const before = { ...base, ifLanded: undefined };
-      const read = await this.session
-         .connected()
-         .then(connection => connection.getModelDocument({ uri: this.uri, includeDiagnostics: true }))
-         .catch(() => undefined);
+      let read: TransferDocument<TTransfer> | undefined;
+      open.snapshotRequests++;
+      try {
+         read = await (await this.session.connected()).getModelDocument({ uri: this.uri, includeDiagnostics: true });
+      } finally {
+         this.settleRequest(open, read, true);
+      }
+      if (open !== this.current) {
+         return undefined;
+      }
       const held = read && heldWriteOf(read, this.session.clientId);
-      if (open !== this.current || !read?.model || read.epoch !== base.epoch || held === undefined || held < ifLanded.write) {
+      if (!read?.model || read.epoch !== base.epoch || held === undefined || held < ifLanded.write) {
          return before;
       }
       return { model: ifLanded.model, baseVersion: read.model.version, epoch: read.epoch, unconfirmed: true };

@@ -162,6 +162,12 @@ export class PropertiesForm {
    protected changedUnderDraft = new Set<string>();
    /** The model value an `edited` redraw last set per field, which a failed write moves back from. */
    protected editedValues = new Map<string, string>();
+   /**
+    * The fields a `changed` redraw moved back from an `edited` value to the
+    * value drawn, until the outcome of the form's write of them tells a
+    * failure from another client's move after it landed.
+    */
+   protected undoneUnderWrite = new Set<string>();
    /** Whether {@link rebuild} has ever run — see {@link sameNames}. */
    protected built = false;
    /** Whether a document load is in flight — see {@link setLoading}. */
@@ -295,6 +301,7 @@ export class PropertiesForm {
       this.modelValues = new Map();
       this.changedUnderDraft = new Set();
       this.editedValues = new Map();
+      this.undoneUnderWrite = new Set();
       this.fieldsHost.replaceChildren();
       this.diagnosticsHost.replaceChildren();
       // The load of the one before, if any, is abandoned. The next sets its own.
@@ -335,17 +342,21 @@ export class PropertiesForm {
       this.modelValues = new Map(fields.map(field => [field.name, field.value]));
       for (const field of fields) {
          const moved = before.has(field.name) && before.get(field.name) !== field.value;
-         // Back from the form's own edit to the value drawn, as after a failed
-         // write, it is the form's own. Another client's move back is not.
+         // Back from the form's own edit to the value drawn: a failed write's,
+         // or another client's after it landed, which its outcome tells.
          const undone = this.editedValues.get(field.name) === before.get(field.name) && this.rendered.get(field.name) === field.value;
          if (moved && reason === 'changed') {
             this.editedValues.delete(field.name);
-            if (!undone) {
+            if (undone) {
+               this.undoneUnderWrite.add(field.name);
+            } else {
+               this.undoneUnderWrite.delete(field.name);
                this.changedUnderDraft.add(field.name);
             }
          } else if (moved && reason === 'edited') {
             // The form's own edit of the field, which replaced what it warned of.
             this.editedValues.set(field.name, field.value);
+            this.undoneUnderWrite.delete(field.name);
             this.changedUnderDraft.delete(field.name);
          }
       }
@@ -581,7 +592,13 @@ export class PropertiesForm {
             return false;
          }
          this.report(OUTCOME_MESSAGES[outcome.status] ?? '', OUTCOME_KINDS[outcome.status]);
+         const undone = this.undoneUnderWrite.delete(name);
          if (SETTLED_ON_THE_WRITTEN_VALUE.has(outcome.status)) {
+            if (undone) {
+               // Landed, so the move back to the value drawn was another
+               // client's.
+               this.changedUnderDraft.add(name);
+            }
             // A rebuild keeps the draft in the replacement input, which the
             // response acknowledges while it holds the submitted text.
             const input = this.inputs.get(name);

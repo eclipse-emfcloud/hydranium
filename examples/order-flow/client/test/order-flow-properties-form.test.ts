@@ -662,6 +662,42 @@ describe('PropertiesForm warning on a change under a draft', () => {
       expect({ warning: warning(form), draft: input.value }).toEqual({ warning: WARNING, draft: 'Alan' });
    });
 
+   it('warns for a newer draft once its earlier write of the field applied, when another client moved the field back to the value drawn meanwhile', async () => {
+      const answered = new Deferred<SetFieldOutcome>();
+      const { form, input } = withDraft(() => {
+         form.setFields([{ name: 'customerName', value: 'Grace' }], 'edited');
+         return answered.promise;
+      });
+      input.emit('change');
+      input.value = 'Alan';
+      input.emit('input');
+
+      form.setFields([{ name: 'customerName', value: 'Ada' }], 'changed');
+      answered.resolve({ status: 'applied' });
+      await answered.promise;
+      await Promise.resolve();
+
+      expect({ warning: warning(form), draft: input.value }).toEqual({ warning: WARNING, draft: 'Alan' });
+   });
+
+   it('does not warn for a draft typed after its own write failed back to the value drawn', async () => {
+      const answered = new Deferred<SetFieldOutcome>();
+      const { form, input } = withDraft(() => {
+         form.setFields([{ name: 'customerName', value: 'Grace' }], 'edited');
+         form.setFields([{ name: 'customerName', value: 'Ada' }], 'changed');
+         return answered.promise;
+      });
+      input.emit('change');
+      answered.resolve({ status: 'unavailable' });
+      await answered.promise;
+      await Promise.resolve();
+
+      input.value = 'Alan';
+      input.emit('input');
+
+      expect(warning(form)).toBeUndefined();
+   });
+
    it("keeps warning on a field when another field's write applies", async () => {
       const { form } = withDraft(applied, [{ name: 'city', value: 'Graz' }]);
       form.setFields(
