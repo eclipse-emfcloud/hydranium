@@ -65,6 +65,20 @@ export type WorkingCopyEditOutcome =
    | { readonly status: 'unavailable' };
 
 /**
+ * Why {@link WorkingCopy.onDidChange} fired. `edited`: an
+ * {@link WorkingCopy.edit} shows, on the root as the copy holds it.
+ * `written`: the answer to the copy's own write, holding nothing else. It may
+ * differ from the edit where the server computes values. `changed`:
+ * everything else, which may hold another client's write.
+ */
+export type WorkingCopyChangeReason = 'edited' | 'written' | 'changed';
+
+/** What {@link WorkingCopy.onDidChange} carries. */
+export interface WorkingCopyChangeEvent {
+   readonly reason: WorkingCopyChangeReason;
+}
+
+/**
  * One open of a {@link WorkingCopy}, from the answer to its open until a
  * close, a deletion or a failure ends it. A request records its answer only
  * while the open it was sent under is still the copy's, so nothing of an
@@ -106,6 +120,13 @@ export interface WorkingCopyOpen<TTransfer extends TransferElement> {
       readonly dropped?: { readonly kept: TTransfer; readonly seen: TTransfer };
       /** The snapshot's root the base was made on with the write out's edits over it, absent when the snapshot held them. */
       readonly onto?: TTransfer;
+      /**
+       * The root the edits were made on and the number of the write before
+       * them, which failed with nothing to show whether it landed. A read
+       * before their write tells, and they are measured on this root if it
+       * did, so a revert of it is written.
+       */
+      readonly ifLanded?: { readonly model: TTransfer; readonly write: number };
    };
    /** Edits of the write in flight, in edit order. */
    sending: WorkingCopyOpen<TTransfer>['queued'];
@@ -115,6 +136,12 @@ export interface WorkingCopyOpen<TTransfer extends TransferElement> {
     * and the copy writes one batch at a time.
     */
    sendingWrite?: number;
+   /**
+    * The number of the last write sent for {@link sending}. An echo of the
+    * session that names it as the session's highest is the write's own, and
+    * one past it holds another write of the session too.
+    */
+   lastWrite?: number;
    /** Whether a write loop runs. */
    writing: boolean;
    /** The server's dirty flag, as last sent. */
@@ -129,6 +156,11 @@ export interface WorkingCopyOpen<TTransfer extends TransferElement> {
    held?: TransferDocument<TTransfer>;
    /** Takes {@link held} once it has waited {@link WorkingCopy.settleWritesMs}. */
    holdTimer?: Disposable;
+   /**
+    * The newest echo of the copy's own write out, taken with the write's
+    * answer, so {@link WorkingCopy.root} moves only with a fire.
+    */
+   echo?: TransferDocument<TTransfer>;
    /** The text version of the dirty flag last taken, so an answer built earlier does not undo a later save. */
    dirtyVersion?: number;
    /** Whether that flag came as a dirty event, which a document at its version does not undo. */
@@ -226,7 +258,10 @@ export type WorkingCopyOptions = ReplayOptions;
  * snapshot of it, plus the edits the server has not confirmed yet.
  *
  * - **Follows the server.** Every document the server sends replaces the
- *   snapshot at once, unless it is older, and fires {@link onDidChange}.
+ *   snapshot at once, unless it is older, and fires {@link onDidChange}. The
+ *   copy's own echo of its write out waits for the write's answer instead,
+ *   however long that takes, and is taken with it. One that also holds a
+ *   later write of the copy's session shows at once.
  *   {@link root} applies the edits of the write out on top only while the
  *   snapshot does not hold that write, as its `heldWrites` tells. From a
  *   server that reports no writes, a document sent while a request is out
@@ -265,9 +300,12 @@ export type WorkingCopyOptions = ReplayOptions;
  * write answers.
  */
 export class WorkingCopy<TTransfer extends TransferElement> {
-   protected readonly changeEmitter = new Emitter<void>();
-   /** Fires whenever {@link root} or {@link diagnostics} may have changed. */
-   readonly onDidChange: Event<void> = this.changeEmitter.event;
+   protected readonly changeEmitter = new Emitter<WorkingCopyChangeEvent>();
+   /**
+    * Fires when {@link root} or {@link diagnostics} may have changed, with why.
+    * A batch whose edits change nothing fires only for a change.
+    */
+   readonly onDidChange: Event<WorkingCopyChangeEvent> = this.changeEmitter.event;
    protected readonly dirtyEmitter = new Emitter<void>();
    /** Fires whenever {@link dirty} changes. Apart from {@link onDidChange}, since a save changes no content. */
    readonly onDidChangeDirty: Event<void> = this.dirtyEmitter.event;
@@ -428,7 +466,9 @@ export class WorkingCopy<TTransfer extends TransferElement> {
     * Queue `change` for the next write. The edit shows in {@link root} at once.
     * Resolves to the outcome of the write that carried it, and rejects when
     * that write fails for another reason than a conflict, as with a
-    * `DocumentSyntaxError` while the document does not parse. Rejects with a
+    * `DocumentSyntaxError` while the document does not parse. After a write
+    * whose answer was lost, it rejects with the error of the read that tells
+    * whether that write landed, when that read fails. Rejects with a
     * `DocumentNotOpenError` when the copy follows no document, and with what
     * `change` throws on {@link root}, queueing nothing. A change that throws
     * only on a later root rejects every edit of the write that carries it.
@@ -456,7 +496,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       open.queued.push(edit);
       this.editsInFlight.track(edit.outcome.promise).catch(() => undefined);
       this.announceDirty();
-      this.changeEmitter.fire(undefined);
+      this.changeEmitter.fire({ reason: 'edited' });
       if (!open.writing) {
          void this.writeQueued(open);
       }
@@ -600,8 +640,12 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       // An edit still queued once the bound has passed is not written to a
       // closed document.
       this.unload().forEach(edit => edit.outcome.resolve({ status: 'unavailable' }));
-      await this.session.closeDocument({ uri: this.uri });
-      this.changeEmitter.fire(undefined);
+      try {
+         await this.session.closeDocument({ uri: this.uri });
+      } finally {
+         // The root is gone once unloaded, so a close that fails announces it too.
+         this.changeEmitter.fire({ reason: 'changed' });
+      }
    }
 
    /**
@@ -670,7 +714,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
          this.unload().forEach(edit => edit.outcome.resolve({ status: 'unavailable' }));
          throw new SessionClosedError(this.session.clientId);
       }
-      this.changeEmitter.fire(undefined);
+      this.changeEmitter.fire({ reason: 'changed' });
    }
 
    /**
@@ -742,6 +786,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
          open.writing = false;
          open.sending = [];
          open.sendingWrite = undefined;
+         open.lastWrite = undefined;
          this.announceDirty();
       }
    }
@@ -750,7 +795,8 @@ export class WorkingCopy<TTransfer extends TransferElement> {
     * Write one batch, made on `base`, and settle its edits. The batch leaves
     * {@link root} before the server's answer is taken and the one change is
     * fired for it, since a reader would otherwise apply it again over an
-    * answer that holds or refused it.
+    * answer that holds or refused it. A batch whose edits change nothing
+    * fires only when {@link root} or {@link diagnostics} changed.
     */
    protected async writeBatch(
       open: WorkingCopyOpen<TTransfer>,
@@ -761,45 +807,70 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       let settle: (edit: WorkingCopyOpen<TTransfer>['queued'][number], index: number) => void = edit =>
          edit.outcome.resolve({ status: 'unavailable' });
       let failed = true;
+      let own = false;
+      let sent = false;
       let outcomes: (WorkingCopyEditOutcome | Promise<never>)[] = [];
       open.snapshotRequests++;
       if (base) {
          try {
-            // The server keeps the other client's value of a field a lost edit
-            // wrote, so an edit of it conflicts, a revert included.
-            const lost = writesDropped(batch, base.dropped, this.replayOptions);
-            const written = batch.filter((_, index) => !lost[index]);
-            const roots = written.reduce((made, edit) => [...made, edit.change(made[made.length - 1])], [base.model]);
-            let writtenOutcomes: (WorkingCopyEditOutcome | Promise<never>)[] = written.map(() => ({ status: 'unchanged' }));
-            // Written anyway, a batch that changes nothing would make the text dirty.
-            if (compare(base.model, roots[written.length]).length > 0) {
-               const reconciled = await this.reconcile(open, base, roots[written.length], true);
-               answer = reconciled.answer;
-               writtenOutcomes = writtenOutcomes.map(() => this.toEditOutcome(reconciled.outcome));
-               if (reconciled.outcome.status === 'conflict' && written.length > 1 && answer && TransferDocument.isLoaded(answer)) {
-                  ({ answer, outcomes: writtenOutcomes } = await this.splitConflict(open, roots, answer));
+            // Absent once the open ended during the read, so the edits stay
+            // unavailable. A failed read rejects them, since nothing tells
+            // what they would replace.
+            const measured = base.ifLanded ? await this.baseOnLanding(open, base, base.ifLanded) : base;
+            if (measured) {
+               // The server keeps the other client's value of a field a lost
+               // edit wrote, so an edit of it conflicts, a revert included.
+               const lost = writesDropped(batch, measured.dropped, this.replayOptions);
+               const written = batch.filter((_, index) => !lost[index]);
+               const roots = written.reduce((made, edit) => [...made, edit.change(made[made.length - 1])], [measured.model]);
+               let writtenOutcomes: (WorkingCopyEditOutcome | Promise<never>)[] = written.map(() => ({ status: 'unchanged' }));
+               // Written anyway, a batch that changes nothing would make the
+               // text dirty.
+               if (compare(measured.model, roots[written.length]).length > 0) {
+                  sent = true;
+                  const reconciled = await this.reconcile(open, measured, roots[written.length], true);
+                  answer = reconciled.answer;
+                  own = reconciled.own === true;
+                  writtenOutcomes = writtenOutcomes.map(() => this.toEditOutcome(reconciled.outcome));
+                  if (reconciled.outcome.status === 'conflict' && written.length > 1 && answer && TransferDocument.isLoaded(answer)) {
+                     ({ answer, outcomes: writtenOutcomes } = await this.splitConflict(open, roots, answer));
+                  }
                }
+               let next = 0;
+               outcomes = batch.map((_, index) => (lost[index] ? { status: 'conflict' } : writtenOutcomes[next++]));
+               settle = (edit, index) => edit.outcome.resolve(outcomes[index]);
+               failed = false;
             }
-            let next = 0;
-            outcomes = batch.map((_, index) => (lost[index] ? { status: 'conflict' } : writtenOutcomes[next++]));
-            settle = (edit, index) => edit.outcome.resolve(outcomes[index]);
-            failed = false;
          } catch (error: unknown) {
             settle = edit => edit.outcome.reject(error);
          }
       }
+      // A batch whose edits change nothing announces only a change, so a form
+      // that renders on `changed` keeps input it has not committed yet.
+      const unsent = sent || failed ? undefined : { root: rootOrUndefined(() => this.root), diagnostics: [...this.diagnostics] };
+      // A document that shows the write landed: its held echo, or another
+      // client's update taken meanwhile that holds it.
+      const landed = open.echo ?? (this.holdsSending(open, open.snapshot) ? open.snapshot : undefined);
+      const write = open.sendingWrite;
       open.sending = [];
       open.sendingWrite = undefined;
+      open.lastWrite = undefined;
       if (open.base) {
-         // The edits queued meanwhile were made over this batch, which the
-         // server may not hold. Gated on a version it still has, their write
-         // would pass and carry it.
-         if (failed) {
-            open.base = open.snapshot.model && {
-               model: open.snapshot.model.root,
-               baseVersion: open.snapshot.model.version,
-               epoch: open.snapshot.epoch
-            };
+         // The edits queued meanwhile were made over this batch, which a
+         // failed write may not have landed. A base without `onto` was made
+         // on a snapshot that holds it already.
+         if (failed && open.base.onto && landed?.model) {
+            // The write landed, so they stay made over it, and are reconciled
+            // against what the server holds. A value the server normalized
+            // conflicts too, since `heldWrites` names no write of another
+            // connection to tell it from one.
+            open.base = { ...open.base, baseVersion: landed.model.version, epoch: landed.epoch, onto: undefined, unconfirmed: true };
+         } else if (failed && open.base.onto) {
+            // Made on the root the base was, without this batch's edits, so a
+            // foreign edit of a field they set since conflicts. Sent, the
+            // write may have landed, which a read before theirs tells.
+            const ifLanded = write === undefined ? undefined : { model: open.base.model, write };
+            open.base = { model: open.base.onto, baseVersion: open.base.baseVersion, epoch: open.base.epoch, unconfirmed: true, ifLanded };
          } else if (open.base.onto && outcomes.some(isDropped)) {
             // Dropped in part over a foreign edit, so reconciled against it,
             // and measured with only the edits that were not dropped, so an
@@ -808,16 +879,65 @@ export class WorkingCopy<TTransfer extends TransferElement> {
             // on, which a document taken during the write may have moved past
             // the batch's.
             const onto = open.base.onto;
-            const kept = keptOf(batch, outcomes, onto);
+            // A failed split write that a document shows landed kept its
+            // edits.
+            const kept = keptOf(batch, outcomes, onto, outcome => isDropped(outcome) && !(landed?.model && !('status' in outcome)));
             // What the user saw but for a run-out's edits, which set no value.
             const seen = keptOf(batch, outcomes, onto, outcome => isDropped(outcome) && !isLost(outcome));
             const dropped = { kept, seen };
             open.base = { ...open.base, model: kept, unconfirmed: true, dropped, onto: undefined };
          }
       }
+      const echo = open.echo;
+      open.echo = undefined;
+      if (echo && open === this.current) {
+         // Taken first, so an answer as new as it is what shows. Its dirty
+         // flag is announced with the answer's, once the root is settled.
+         this.settling++;
+         try {
+            this.offer(open, echo, false);
+         } finally {
+            this.settling--;
+         }
+      }
       this.settleRequest(open, answer);
-      this.changeEmitter.fire(undefined);
+      const shown = unsent && { root: rootOrUndefined(() => this.root), diagnostics: [...this.diagnostics] };
+      const unchanged = unsent?.root !== undefined && shown?.root !== undefined && compare(unsent, shown).length === 0;
+      if (!unchanged) {
+         // Skipped as older, or followed by a held document, the answer is not what shows.
+         this.changeEmitter.fire({ reason: own && open.snapshot === answer ? 'written' : 'changed' });
+      }
       batch.forEach(settle);
+   }
+
+   /**
+    * `base` measured on the root with the failed write it waits on when a read
+    * shows that write landed, and on the root before it otherwise. The copy
+    * takes the read as it takes any answer. Resolves to `undefined` once the
+    * open ended, as when the read finds the file gone, and rejects with the
+    * read's error.
+    */
+   protected async baseOnLanding(
+      open: WorkingCopyOpen<TTransfer>,
+      base: NonNullable<WorkingCopyOpen<TTransfer>['base']>,
+      ifLanded: NonNullable<NonNullable<WorkingCopyOpen<TTransfer>['base']>['ifLanded']>
+   ): Promise<WorkingCopyOpen<TTransfer>['base']> {
+      const before = { ...base, ifLanded: undefined };
+      let read: TransferDocument<TTransfer> | undefined;
+      open.snapshotRequests++;
+      try {
+         read = await (await this.session.connected()).getModelDocument({ uri: this.uri, includeDiagnostics: true });
+      } finally {
+         this.settleRequest(open, read, true);
+      }
+      if (open !== this.current) {
+         return undefined;
+      }
+      const held = read && heldWriteOf(read, this.session.clientId);
+      if (!read?.model || read.epoch !== base.epoch || held === undefined || held < ifLanded.write) {
+         return before;
+      }
+      return { model: ifLanded.model, baseVersion: read.model.version, epoch: read.epoch, unconfirmed: true };
    }
 
    /**
@@ -886,6 +1006,11 @@ export class WorkingCopy<TTransfer extends TransferElement> {
     * A merged write comes back as `persisted` when it was gated on a reread
     * that equals the root the edit was made on, since it raced no foreign
     * edit. It then carries no `conflict` or `writes`.
+    *
+    * `own` is true when the first write, gated on `base`'s version, went
+    * through and its answer is built from its text alone, so it holds no
+    * other write. A merged write that comes back as `persisted` is not own,
+    * since its gate came from a reread.
     */
    protected async reconcile(
       open: WorkingCopyOpen<TTransfer>,
@@ -895,8 +1020,11 @@ export class WorkingCopy<TTransfer extends TransferElement> {
    ): Promise<{
       readonly outcome: ReconcileWriteOutcome;
       readonly answer?: TransferDocument<TTransfer>;
+      readonly own?: boolean;
    }> {
       let written: TransferDocument<TTransfer> | undefined;
+      // Whether the answer that landed was built from its write's text alone.
+      let alone = false;
       let theirs: TransferDocument<TTransfer> | undefined;
       // Whether theirs was read after the last write's conflict.
       let readAfterWrite = false;
@@ -931,10 +1059,12 @@ export class WorkingCopy<TTransfer extends TransferElement> {
             // Told as the write goes out, so a document that holds it is known as soon as it arrives.
             const onWrite = (write: number): void => {
                open.sendingWrite ??= write;
+               open.lastWrite = write;
             };
             const answer = await this.session.updateDocument({ uri: this.uri, model, ...gate, onWrite });
             written = answer;
             landedOn = baseVersion;
+            alone = TransferDocument.isLoaded(answer) && answer.model.version === answer.written.version;
             // The queued edits were made on the answer when it was built from
             // the write's own text, normalized or not, or holds its model
             // unchanged. Otherwise it holds another write they must reconcile.
@@ -1000,7 +1130,8 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       ) {
          return { outcome: { status: 'persisted' }, answer: written };
       }
-      return { outcome, answer: written };
+      // `reconcileWrite` reports `persisted` only when its first write went through.
+      return { outcome, answer: written, own: outcome.status === 'persisted' && alone };
    }
 
    /** The outcome an edit reports for what {@link reconcile} did. */
@@ -1035,7 +1166,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       const unwritten = this.unload();
       // So `open` loads the document again.
       this.opening = undefined;
-      this.changeEmitter.fire(undefined);
+      this.changeEmitter.fire({ reason: 'changed' });
       unwritten.forEach(edit => edit.outcome.resolve({ status: 'unavailable' }));
    }
 
@@ -1049,6 +1180,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       const unwritten = this.current?.queued ?? [];
       if (this.current) {
          this.unhold(this.current);
+         this.current.echo = undefined;
       }
       this.current = undefined;
       this.announceDirty();
@@ -1074,6 +1206,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
          return;
       }
       this.unhold(open);
+      open.echo = undefined;
       open.dirtyVersion = undefined;
       open.dirtyFromEvent = false;
       // A session that restores without diagnostics leaves the ones held
@@ -1115,9 +1248,10 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       }
       const before = rootOrUndefined(() => this.root);
       open.sendingWrite = undefined;
+      open.lastWrite = undefined;
       const after = rootOrUndefined(() => this.root);
       if (before !== after && (before === undefined || after === undefined || compare(before, after).length > 0)) {
-         this.changeEmitter.fire(undefined);
+         this.changeEmitter.fire({ reason: 'changed' });
       }
    }
 
@@ -1148,6 +1282,21 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       // `root` no longer applies its edits. One from a server that reports no
       // writes is left while a write is out, since it may hold it.
       if (!reportsWrites(event.document) && open.sending.length > 0 && this.session.isOwnEcho(event.sourceClientId)) {
+         return;
+      }
+      // An echo of the write out is taken with the write's answer, which
+      // alone can tell it `written`. Taken now, a value the server computes
+      // would show first as `changed`, or with the next edit. One that holds
+      // a later write of the session shows now, since that write is not the
+      // copy's.
+      const ownWrite = open.lastWrite !== undefined && heldWriteOf(event.document, this.session.clientId) === open.lastWrite;
+      if (this.session.isOwnEcho(event.sourceClientId) && ownWrite && this.holdsSending(open, event.document)) {
+         this.takeDirty(open, event.document.text);
+         const kept = open.echo?.model?.version;
+         const offered = event.document.model?.version;
+         if (kept === undefined || offered === undefined || offered >= kept) {
+            open.echo = event.document;
+         }
          return;
       }
       this.offer(open, event.document, true);
@@ -1221,9 +1370,10 @@ export class WorkingCopy<TTransfer extends TransferElement> {
    /**
     * Take `document` as the new snapshot. Fires a change unless the model's
     * hash is the one held, which also means equally validated, or `announce`
-    * is false, as for a write's answers, which {@link writeBatch} announces
-    * once the write's edits are off {@link root}. While a write is out, it
-    * fires when {@link root} or {@link diagnostics} changed instead.
+    * is false, as for a write's answers and the echo held for it, which
+    * {@link writeBatch} announces once the write's edits are off {@link root}.
+    * While a write is out, it fires when {@link root} or {@link diagnostics}
+    * changed instead.
     */
    protected adopt(open: WorkingCopyOpen<TTransfer>, document: TransferDocument<TTransfer>, announce = true): void {
       const held = open.snapshot.model?.hash;
@@ -1237,7 +1387,7 @@ export class WorkingCopy<TTransfer extends TransferElement> {
       const after = before && { root: rootOrUndefined(() => this.root), diagnostics: [...this.diagnostics] };
       const comparable = before?.root !== undefined && after?.root !== undefined;
       if (comparable ? compare(before, after).length > 0 : changed) {
-         this.changeEmitter.fire(undefined);
+         this.changeEmitter.fire({ reason: 'changed' });
       }
    }
 

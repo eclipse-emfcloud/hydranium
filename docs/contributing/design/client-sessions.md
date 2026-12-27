@@ -357,6 +357,40 @@ comment, counts as none, as does a change undone before the read. A write the
 copy refused unsent does not count against its write limit, up to as many as
 the limit.
 
+**A change is the copy's own only when the copy can prove it.** `onDidChange`
+reports `written` for the answer to a batch's write only when all of these hold:
+
+- The write was gated on the version of the snapshot its first edit was made
+  on, or of the answer to the copy's write before.
+- It went through on its first attempt.
+- The answer's model is at its `written` version.
+- The copy then shows that answer.
+
+An answer skipped as older, or one a held document follows, is `changed`, as is
+every other answer, push and read, since an answer can be the only event that
+carries another client's write. The copy's own echo of the write out is held
+until the answer, since only the answer can tell it `written`. Taken at once, it
+would show a value the server computes, or another client's value a merged write
+brings, as `changed` first or with the next edit. The answer, as new as the echo
+or newer, replaces it, and a write that fails takes it as `changed`. It waits
+for the answer however long that takes, since a `settleWritesMs` bound would
+announce it as `changed` after all. An echo that also holds a later write of the
+copy's session, which it names as the session's highest, shows at once, since
+that write is not the copy's. A batch whose edits change nothing fires only when
+the root or the diagnostics changed, so a form that renders on `changed` keeps
+input it has not committed yet. A form that mirrors the root then takes a
+`written` root as its own edit. Comparing the root with the edit instead fails
+where the server computes values. A write that fails makes the edits queued
+behind it reconcile against the root before it. Once its echo or another
+client's update shows that it landed, or with neither a read before their write
+does, they reconcile against the root they were made on, which holds it, so a
+revert of it is written. The copy takes that read as it takes any answer, so it
+shows what the server holds even when their write sends nothing. When the read
+fails, their edits reject with its error and nothing is written, since nothing
+tells what they would replace. A field another client wrote meanwhile
+conflicts. So does a field whose value the server normalized, since nothing
+such a document carries tells the two apart.
+
 **An ended open stays ended.** A close, a deletion, a restore that could not
 open the document again, a failed second read of the open, a read that finds
 the file gone or the end of the session ends it. Edits not yet written settle

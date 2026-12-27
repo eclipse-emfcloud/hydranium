@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { SetFieldOutcome } from '../src/data/order-flow-properties-model';
 import { PropertiesForm } from '../src/properties/properties-form';
 import {
+   PROPERTIES_CHANGED_UNDER_DRAFT,
    PROPERTIES_PREVIOUS_WRITE_CONFLICT,
    PROPERTIES_PREVIOUS_WRITE_RAN_OUT,
    PROPERTIES_PREVIOUS_WRITE_UNAVAILABLE,
@@ -509,6 +510,300 @@ describe('PropertiesForm pending marker', () => {
    });
 });
 
+describe('PropertiesForm warning on a change under a draft', () => {
+   const applied = (): Promise<SetFieldOutcome> => Promise.resolve({ status: 'applied' } as SetFieldOutcome);
+   const WARNING = PROPERTIES_CHANGED_UNDER_DRAFT.text.replace('{field}', 'customerName');
+
+   beforeEach(() => {
+      documentStub.activeElement = null;
+   });
+
+   function withDraft(setField = applied, fields: { name: string; value: string }[] = []): { form: TestableForm; input: StubElement } {
+      const { form } = makeForm(setField);
+      form.setFields([{ name: 'customerName', value: 'Ada' }, ...fields], 'changed');
+      const input = form.inputOf('customerName');
+      input.value = 'Grace';
+      input.emit('input');
+      return { form, input };
+   }
+
+   function warning(form: TestableForm, name = 'customerName'): string | undefined {
+      const note = form.fieldOf(name).querySelector('.field-changed');
+      return note && !note.hidden ? (note.textContent ?? '') : undefined;
+   }
+
+   it('warns on the field when another client changes it under a draft, and keeps the draft', () => {
+      const { form, input } = withDraft();
+
+      form.setFields([{ name: 'customerName', value: 'Linus' }], 'changed');
+
+      expect({ warning: warning(form), marked: form.fieldOf('customerName').attributes['data-changed'], draft: input.value }).toEqual({
+         warning: WARNING,
+         marked: '',
+         draft: 'Grace'
+      });
+   });
+
+   it('describes the input with only the notes that show', () => {
+      const { form } = makeForm(applied);
+      form.setFields([{ name: 'customerName', value: 'Ada' }], 'changed');
+      const input = form.inputOf('customerName');
+      const described = (): string | undefined => input.attributes['aria-describedby'];
+      const untouched = described();
+      input.value = 'Grace';
+      input.emit('input');
+      const drafted = described();
+      form.setFields([{ name: 'customerName', value: 'Linus' }], 'changed');
+      const warned = described();
+      input.value = 'Ada';
+      input.emit('input');
+
+      expect({ untouched, drafted, warned, typedBack: described() }).toEqual({
+         untouched: undefined,
+         drafted: 'field-customerName-hint',
+         warned: 'field-customerName-hint field-customerName-changed',
+         typedBack: undefined
+      });
+   });
+
+   it.each(['edited', 'written'] as const)('does not warn for a change the copy calls %s', reason => {
+      const { form } = withDraft();
+
+      form.setFields([{ name: 'customerName', value: 'Linus' }], reason);
+
+      expect(warning(form)).toBeUndefined();
+   });
+
+   it('does not warn when a changed field holds no draft, or a field with a draft keeps its value', () => {
+      const { form } = withDraft(applied, [{ name: 'city', value: 'Graz' }]);
+
+      form.setFields(
+         [
+            { name: 'customerName', value: 'Ada' },
+            { name: 'city', value: 'Wien' }
+         ],
+         'changed'
+      );
+
+      expect([warning(form), warning(form, 'city')]).toEqual([undefined, undefined]);
+   });
+
+   it('does not warn when another client sets the value the draft holds, since applying it replaces nothing', () => {
+      const { form } = withDraft();
+
+      form.setFields([{ name: 'customerName', value: 'Grace' }], 'changed');
+
+      expect(warning(form)).toBeUndefined();
+   });
+
+   it('warns when another client moves the field back to the value drawn', () => {
+      const { form, input } = withDraft();
+      form.setFields([{ name: 'customerName', value: 'Grace' }], 'changed');
+      input.value = 'Alan';
+      input.emit('input');
+
+      form.setFields([{ name: 'customerName', value: 'Ada' }], 'changed');
+
+      expect(warning(form)).toBe(WARNING);
+   });
+
+   it('does not warn for a draft typed after the input showed the new value', () => {
+      const { form, input } = withDraft();
+      form.setFields([{ name: 'customerName', value: 'Linus' }], 'changed');
+      input.value = 'Linus';
+      input.emit('input');
+
+      input.value = 'Alan';
+      input.emit('input');
+
+      expect(warning(form)).toBeUndefined();
+   });
+
+   it.each([
+      ['merged', 'Grace', { status: 'merged' }, undefined],
+      ['failed back to the value drawn', 'Ada', { status: 'unavailable' }, undefined],
+      ['lost to a conflict', 'Linus', { status: 'conflict' }, WARNING]
+   ] as const)(
+      'warns for its own write %s, announced as changed, only where another value replaced it',
+      async (_, shown, outcome, expected) => {
+         const answered = new Deferred<SetFieldOutcome>();
+         const { form } = withDraft(() => {
+            // As the copy does: the edit shows at once, its answer before the outcome.
+            form.setFields([{ name: 'customerName', value: 'Grace' }], 'edited');
+            form.setFields([{ name: 'customerName', value: shown }], 'changed');
+            return answered.promise;
+         });
+         form.inputOf('customerName').emit('change');
+         expect(warning(form)).toBe(expected);
+
+         answered.resolve(outcome);
+         await answered.promise;
+         await Promise.resolve();
+         expect(warning(form)).toBe(expected);
+      }
+   );
+
+   it('warns for a newer draft while its earlier write of the field is out, and after that write applied', async () => {
+      const answered = new Deferred<SetFieldOutcome>();
+      const { form, input } = withDraft(() => {
+         form.setFields([{ name: 'customerName', value: 'Grace' }], 'edited');
+         return answered.promise;
+      });
+      input.emit('change');
+      input.value = 'Alan';
+      input.emit('input');
+
+      form.setFields([{ name: 'customerName', value: 'Linus' }], 'changed');
+      expect(warning(form)).toBe(WARNING);
+
+      answered.resolve({ status: 'applied' });
+      await answered.promise;
+      await Promise.resolve();
+      expect({ warning: warning(form), draft: input.value }).toEqual({ warning: WARNING, draft: 'Alan' });
+   });
+
+   it('warns for a newer draft once its earlier write of the field applied, when another client moved the field back to the value drawn meanwhile', async () => {
+      const answered = new Deferred<SetFieldOutcome>();
+      const { form, input } = withDraft(() => {
+         form.setFields([{ name: 'customerName', value: 'Grace' }], 'edited');
+         return answered.promise;
+      });
+      input.emit('change');
+      input.value = 'Alan';
+      input.emit('input');
+
+      form.setFields([{ name: 'customerName', value: 'Ada' }], 'changed');
+      answered.resolve({ status: 'applied' });
+      await answered.promise;
+      await Promise.resolve();
+
+      expect({ warning: warning(form), draft: input.value }).toEqual({ warning: WARNING, draft: 'Alan' });
+   });
+
+   it('does not warn for a draft typed after its own write failed back to the value drawn', async () => {
+      const answered = new Deferred<SetFieldOutcome>();
+      const { form, input } = withDraft(() => {
+         form.setFields([{ name: 'customerName', value: 'Grace' }], 'edited');
+         form.setFields([{ name: 'customerName', value: 'Ada' }], 'changed');
+         return answered.promise;
+      });
+      input.emit('change');
+      answered.resolve({ status: 'unavailable' });
+      await answered.promise;
+      await Promise.resolve();
+
+      input.value = 'Alan';
+      input.emit('input');
+
+      expect(warning(form)).toBeUndefined();
+   });
+
+   it("keeps warning on a field when another field's write applies", async () => {
+      const { form } = withDraft(applied, [{ name: 'city', value: 'Graz' }]);
+      form.setFields(
+         [
+            { name: 'customerName', value: 'Linus' },
+            { name: 'city', value: 'Graz' }
+         ],
+         'changed'
+      );
+      const city = form.inputOf('city');
+      city.value = 'Wien';
+
+      city.emit('change');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(warning(form)).toBe(WARNING);
+   });
+
+   it('stops warning once the draft is applied, also for a draft typed after it', async () => {
+      const { form, input } = withDraft(() => {
+         form.setFields([{ name: 'customerName', value: 'Grace' }], 'edited');
+         return applied();
+      });
+      form.setFields([{ name: 'customerName', value: 'Linus' }], 'changed');
+
+      input.emit('change');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(warning(form)).toBeUndefined();
+      input.value = 'Alan';
+      input.emit('input');
+
+      expect(warning(form)).toBeUndefined();
+   });
+
+   it('does not warn for a draft typed after a redraw that added a field showed the new value', () => {
+      const { form } = makeForm(applied);
+      form.setFields([{ name: 'customerName', value: 'Ada' }], 'changed');
+
+      form.setFields(
+         [
+            { name: 'customerName', value: 'Linus' },
+            { name: 'city', value: 'Graz' }
+         ],
+         'changed'
+      );
+      const input = form.inputOf('customerName');
+      input.value = 'Grace';
+      input.emit('input');
+
+      expect(warning(form)).toBeUndefined();
+   });
+
+   it('does not warn for a draft typed after its own write, announced as changed, showed the value the server computed', async () => {
+      const answered = new Deferred<SetFieldOutcome>();
+      const { form, input } = withDraft(() => {
+         form.setFields([{ name: 'customerName', value: 'Grace' }], 'edited');
+         form.setFields([{ name: 'customerName', value: 'GRACE' }], 'changed');
+         return answered.promise;
+      });
+      documentStub.activeElement = input;
+      input.emit('change');
+      answered.resolve({ status: 'merged' });
+      await answered.promise;
+      await Promise.resolve();
+      expect(input.value).toBe('GRACE');
+
+      input.value = 'GRACE!';
+      input.emit('input');
+
+      expect(warning(form)).toBeUndefined();
+   });
+
+   it("keeps warning when the copy's own write of another field moves the field again", () => {
+      const { form } = withDraft();
+      form.setFields([{ name: 'customerName', value: 'Linus' }], 'changed');
+
+      form.setFields([{ name: 'customerName', value: 'Linus (computed)' }], 'written');
+
+      expect(warning(form)).toBe(WARNING);
+   });
+
+   it('keeps a draft and its warning when the same change adds a field', () => {
+      const { form } = withDraft();
+
+      form.setFields(
+         [
+            { name: 'customerName', value: 'Linus' },
+            { name: 'city', value: 'Graz' }
+         ],
+         'changed'
+      );
+
+      expect({
+         draft: form.inputOf('customerName').value,
+         pending: form.fieldOf('customerName').attributes['data-pending'],
+         warning: warning(form)
+      }).toEqual({
+         draft: 'Grace',
+         pending: '',
+         warning: WARNING
+      });
+   });
+});
+
 describe('PropertiesForm.applyDrafts', () => {
    it.each(['added', 'removed'] as const)('keeps rebuilt inputs clean when another field is %s during a write', async change => {
       const answered = new Deferred<void>();
@@ -530,21 +825,19 @@ describe('PropertiesForm.applyDrafts', () => {
       expect(form.fieldOf('name').attributes['data-pending']).toBeUndefined();
    });
 
-   it('preserves a rebuilt input draft even when it matches the old submission', async () => {
+   it('keeps a submitted draft through a rebuild when its write then conflicts', async () => {
       const answered = new Deferred<void>();
       const { form } = makeForm(async () => {
          await answered.promise;
-         return { status: 'applied' };
+         return { status: 'conflict' };
       });
       form.setFields([{ name: 'name', value: 'Before' }]);
       form.inputOf('name').value = 'Submitted';
       const applying = form.applyDrafts();
       form.setFields([
-         { name: 'name', value: 'Latest' },
+         { name: 'name', value: 'Theirs' },
          { name: 'other', value: 'Other' }
       ]);
-      form.inputOf('name').value = 'Submitted';
-      form.inputOf('name').emit('input');
       answered.resolve();
       expect(await applying).toBe(false);
       expect(form.inputOf('name').value).toBe('Submitted');

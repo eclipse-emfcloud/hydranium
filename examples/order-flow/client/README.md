@@ -163,6 +163,21 @@ The panel reports a `conflict`, a `ran-out` or an `unavailable` of a document it
 no longer shows through its error sink, naming the field and the document,
 since its status line belongs to the next one.
 
+The panel also warns when a field that holds a draft changes underneath it, in
+[`properties-form.ts`](src/properties/properties-form.ts). When the copy
+announces a change as `changed` and it moves such a field, the field carries
+`data-changed` and shows its `.field-changed` note until the draft is applied,
+an edit of the panel's moves the field, or the input shows the model again,
+since applying the draft replaces that value. A draft that already holds the new
+value warns of nothing. The note names no author, since a write of the panel's
+that answers after a switch back to the document arrives as `changed` too. A
+`changed` that moves a field from an edit of the panel's back to the value
+drawn waits for the outcome of the panel's write. It is the panel's own when
+the write fails, and another client's, which warns, when the write lands. A
+`written` answer neither sets nor clears the note, so a value the server
+computes for another field of the panel's write does not warn. A redraw for a
+field added or removed keeps every draft, written or not.
+
 ## The contract with the server
 
 The diagram type and the element type ids come from

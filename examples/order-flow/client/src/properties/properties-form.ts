@@ -26,10 +26,12 @@ import {
    resolve,
    type ResolvedMessage,
    resolvedFromResponseError,
-   type TransferDiagnostic
+   type TransferDiagnostic,
+   type WorkingCopyChangeReason
 } from '@hydranium/protocol';
 import {
    PROPERTIES_APPLY_HINT,
+   PROPERTIES_CHANGED_UNDER_DRAFT,
    PROPERTIES_DISCONNECTED,
    PROPERTIES_NO_DOCUMENT,
    PROPERTIES_NO_FIELDS,
@@ -156,6 +158,16 @@ export class PropertiesForm {
    protected rendered = new Map<string, string>();
    /** Latest model values, including updates hidden by a pending draft. */
    protected modelValues = new Map<string, string>();
+   /** The fields a `changed` redraw moved under a draft, which {@link markChanged} warns of. */
+   protected changedUnderDraft = new Set<string>();
+   /** The model value an `edited` redraw last set per field, which a failed write moves back from. */
+   protected editedValues = new Map<string, string>();
+   /**
+    * The fields a `changed` redraw moved back from an `edited` value to the
+    * value drawn, until the outcome of the form's write of them tells a
+    * failure from another client's move after it landed.
+    */
+   protected undoneUnderWrite = new Set<string>();
    /** Whether {@link rebuild} has ever run — see {@link sameNames}. */
    protected built = false;
    /** Whether a document load is in flight — see {@link setLoading}. */
@@ -287,6 +299,9 @@ export class PropertiesForm {
       this.inputs = new Map();
       this.rendered = new Map();
       this.modelValues = new Map();
+      this.changedUnderDraft = new Set();
+      this.editedValues = new Map();
+      this.undoneUnderWrite = new Set();
       this.fieldsHost.replaceChildren();
       this.diagnosticsHost.replaceChildren();
       // The load of the one before, if any, is abandoned. The next sets its own.
@@ -312,14 +327,39 @@ export class PropertiesForm {
     * baseline. Fields without drafts continue to follow the model when unfocused.
     * A successful submission reconciles the retained model value even while
     * focused, provided the same input still holds the submitted text. Text
-    * typed since submission and inputs replaced by a rebuild stay untouched.
+    * typed since submission stays untouched, and a rebuild keeps every draft.
+    *
+    * A field whose model value a `changed` redraw moves under its draft is
+    * marked until the draft is applied, an `edited` redraw moves it, or the
+    * input shows the model again, since applying the draft replaces that value.
     */
-   setFields(fields: readonly PropertyField[]): void {
+   setFields(fields: readonly PropertyField[], reason?: WorkingCopyChangeReason): void {
       if (this.loading && fields.length === 0) {
          // A model still opening. See setLoading.
          return;
       }
+      const before = this.modelValues;
       this.modelValues = new Map(fields.map(field => [field.name, field.value]));
+      for (const field of fields) {
+         const moved = before.has(field.name) && before.get(field.name) !== field.value;
+         // Back from the form's own edit to the value drawn: a failed write's,
+         // or another client's after it landed, which its outcome tells.
+         const undone = this.editedValues.get(field.name) === before.get(field.name) && this.rendered.get(field.name) === field.value;
+         if (moved && reason === 'changed') {
+            this.editedValues.delete(field.name);
+            if (undone) {
+               this.undoneUnderWrite.add(field.name);
+            } else {
+               this.undoneUnderWrite.delete(field.name);
+               this.changedUnderDraft.add(field.name);
+            }
+         } else if (moved && reason === 'edited') {
+            // The form's own edit of the field, which replaced what it warned of.
+            this.editedValues.set(field.name, field.value);
+            this.undoneUnderWrite.delete(field.name);
+            this.changedUnderDraft.delete(field.name);
+         }
+      }
       const names = fields.map(field => field.name);
       if (!this.sameNames(names)) {
          this.rebuild(fields);
@@ -330,8 +370,9 @@ export class PropertiesForm {
          if (input && document.activeElement !== input && !this.isPending(field.name)) {
             input.value = field.value;
             this.rendered.set(field.name, field.value);
-            this.markPending(field.name);
+            this.changedUnderDraft.delete(field.name);
          }
+         this.markPending(field.name);
       }
    }
 
@@ -346,9 +387,9 @@ export class PropertiesForm {
     *
     * The marker locates the field; the note beside it says what to do about it,
     * which is why the marker itself needs no words and so no catalogue entry in
-    * any host. The note is what an input points `aria-describedby` at, generated
-    * marker content being announced inconsistently and a bare asterisk saying
-    * nothing useful when it is.
+    * any host. The note is what an input points `aria-describedby` at while it
+    * shows, generated marker content being announced inconsistently and a bare
+    * asterisk saying nothing useful when it is.
     */
    protected markPending(name: string): void {
       const input = this.inputs.get(name);
@@ -365,6 +406,41 @@ export class PropertiesForm {
       const hint = wrapper.querySelector<HTMLElement>('.field-hint');
       if (hint) {
          hint.hidden = !pending;
+      }
+      this.markChanged(name);
+      // Only the notes that show, since a hidden one an input names is read out.
+      const shown = [hint, wrapper.querySelector<HTMLElement>('.field-changed')].filter(note => note && !note.hidden);
+      if (shown.length > 0) {
+         input.setAttribute('aria-describedby', shown.map(note => note?.id).join(' '));
+      } else {
+         input.removeAttribute('aria-describedby');
+      }
+   }
+
+   /**
+    * Warn on `name` while its draft would replace a value a `changed` redraw
+    * brought. An input that shows that value replaces nothing and clears the
+    * mark, so a draft typed after it warns only for a later change.
+    */
+   protected markChanged(name: string): void {
+      const input = this.inputs.get(name);
+      const wrapper = input?.parentElement;
+      if (!input || !wrapper) {
+         return;
+      }
+      const latest = this.modelValues.get(name);
+      if (input.value === latest) {
+         this.changedUnderDraft.delete(name);
+      }
+      const changed = this.changedUnderDraft.has(name) && this.isPending(name) && latest !== undefined && input.value !== latest;
+      if (changed) {
+         wrapper.setAttribute('data-changed', '');
+      } else {
+         wrapper.removeAttribute('data-changed');
+      }
+      const note = wrapper.querySelector<HTMLElement>('.field-changed');
+      if (note) {
+         note.hidden = !changed;
       }
    }
 
@@ -433,9 +509,19 @@ export class PropertiesForm {
    }
 
    protected rebuild(fields: readonly PropertyField[]): void {
+      // A draft stays in its field, which the redraw keeps, written or not.
+      const drafts = new Map(
+         [...this.inputs]
+            .filter(([name]) => this.isPending(name))
+            .map(([name, input]) => [name, { value: input.value, rendered: this.rendered.get(name) ?? '' }])
+      );
       this.built = true;
       this.inputs = new Map();
       this.rendered = new Map();
+      // An input drawn afresh shows the model, so only a kept draft stays marked.
+      this.changedUnderDraft = new Set(
+         fields.map(field => field.name).filter(name => drafts.has(name) && this.changedUnderDraft.has(name))
+      );
       const shown = this.shown;
       this.fieldsHost.replaceChildren(
          ...fields.map(field => {
@@ -447,7 +533,8 @@ export class PropertiesForm {
             const input = this.createElement('input');
             input.id = `field-${field.name}`;
             input.type = 'text';
-            input.value = field.value;
+            const draft = drafts.get(field.name);
+            input.value = draft?.value ?? field.value;
             const hint = this.createElement('div');
             hint.id = `field-${field.name}-hint`;
             hint.className = 'field-hint';
@@ -456,7 +543,11 @@ export class PropertiesForm {
             // host that adds no CSS for this gets the behaviour rather than a
             // note that never goes away.
             hint.hidden = true;
-            input.setAttribute('aria-describedby', hint.id);
+            const note = this.createElement('div');
+            note.id = `field-${field.name}-changed`;
+            note.className = 'field-changed';
+            note.textContent = this.renderMessage(resolve(PROPERTIES_CHANGED_UNDER_DRAFT, { field: field.name }));
+            note.hidden = true;
             // `change`, not `input`: a field edit is a read-modify-write of the
             // WHOLE transfer root (`TransferUpdateDocumentArgs.model` IS the root — there
             // is no path-scoped variant), so writing per keystroke would send one
@@ -472,12 +563,13 @@ export class PropertiesForm {
             // the marker that says this field is holding something the server
             // has not been told about.
             input.addEventListener('input', () => this.markPending(field.name));
-            wrapper.append(label, input, hint);
+            wrapper.append(label, input, hint, note);
             this.inputs.set(field.name, input);
-            this.rendered.set(field.name, field.value);
+            this.rendered.set(field.name, draft?.rendered ?? field.value);
             return wrapper;
          })
       );
+      drafts.forEach((_, name) => this.markPending(name));
       if (fields.length === 0) {
          const empty = this.createElement('div');
          empty.textContent = this.text(PROPERTIES_NO_FIELDS);
@@ -489,7 +581,6 @@ export class PropertiesForm {
       const shown = this.shown;
       const uri = this.documentUri;
       const modelValues = this.modelValues;
-      const input = this.inputs.get(name);
       try {
          const outcome = await this.handlers.setField(name, value);
          if (shown !== this.shown) {
@@ -501,15 +592,27 @@ export class PropertiesForm {
             return false;
          }
          this.report(OUTCOME_MESSAGES[outcome.status] ?? '', OUTCOME_KINDS[outcome.status]);
+         const undone = this.undoneUnderWrite.delete(name);
          if (SETTLED_ON_THE_WRITTEN_VALUE.has(outcome.status)) {
-            // A rebuild gives the replacement input its own baseline and draft.
-            // The old input's response cannot acknowledge either one.
-            if (!input || this.inputs.get(name) !== input) {
+            if (undone) {
+               // Landed, so the move back to the value drawn was another
+               // client's.
+               this.changedUnderDraft.add(name);
+            }
+            // A rebuild keeps the draft in the replacement input, which the
+            // response acknowledges while it holds the submitted text.
+            const input = this.inputs.get(name);
+            if (!input) {
                return true;
             }
             // A model redraw cannot acknowledge a draft: it may precede a
             // refused response. Only a successful outcome moves its baseline.
             this.rendered.set(name, value);
+            if (input.value === value) {
+               // Applied, it has replaced what the field warned of, however
+               // the copy announced it.
+               this.changedUnderDraft.delete(name);
+            }
             const latest = this.modelValues.get(name);
             // A model update may arrive before the response, while the draft
             // still prevents a redraw. Do not replace text typed since submission
