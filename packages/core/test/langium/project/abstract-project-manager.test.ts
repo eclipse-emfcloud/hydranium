@@ -2303,6 +2303,36 @@ describe('AbstractProjectManager with a hook that throws', () => {
       expect(discovering.events.map(event => event.added)).toEqual([['A@1']]);
    });
 
+   it('keeps a project an override registers as a copy or after an await, in an update and in discovery', async () => {
+      class CopyingManager extends FailingProjectManager {
+         protected override registerProject(uri: URI, project: Project): void {
+            super.registerProject(uri, { ...project });
+         }
+      }
+      class AwaitingManager extends FailingProjectManager {
+         protected override async registerProject(uri: URI, project: Project): Promise<void> {
+            await Promise.resolve();
+            super.registerProject(uri, project);
+         }
+      }
+      for (const Manager of [CopyingManager, AwaitingManager]) {
+         const stubs = makeStubs([URI_DESCRIPTOR_A]);
+         const mgr = new Manager(stubs);
+         mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1' });
+         mgr.discoveryUris = [URI_DESCRIPTOR_A];
+         await mgr.discoverProjects([]);
+         mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', version: '2' });
+
+         await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
+
+         expect(mgr.events.map(event => [event.added, event.updated, event.removed.map(entry => entry.id)])).toEqual([
+            [['A@1'], [], []],
+            [[], ['A@1'], []]
+         ]);
+         expect(mgr.getProjectById('A@1')).toBeDefined();
+      }
+   });
+
    it('removes a project whose reload fails to register before super', async () => {
       const { stubs, mgr } = await setup();
       mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', version: '2' });
@@ -2323,7 +2353,7 @@ describe('AbstractProjectManager with a hook that throws', () => {
       expect(mgr.getProject(URI_MEMBER_A1)?.id).toBe('A@1');
    });
 
-   it('counts a document whose membership throws as in no project, and still announces the change', async () => {
+   it('relinks a document whose membership throws, and still announces the change', async () => {
       const { stubs, mgr } = await setup();
       mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'renamed' });
       mgr.failing = 'computeProject';
@@ -2332,6 +2362,7 @@ describe('AbstractProjectManager with a hook that throws', () => {
 
       expect(mgr.getProject(URI_MEMBER_A1)).toBeUndefined();
       expect(mgr.events.map(event => event.updated)).toEqual([['A@1']]);
+      expect(mgr.events[0].affectedDocuments.map(uri => uri.toString())).toContain(URI_MEMBER_A1.toString());
       expect(errors(stubs)).toEqual([expect.stringContaining('computeProject failed')]);
    });
 

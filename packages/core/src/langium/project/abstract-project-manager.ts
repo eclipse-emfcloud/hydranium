@@ -583,15 +583,24 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
                );
             }
             if (project) {
-               this.orFallback(
+               const uriStr = uri.toString();
+               const previousId = this.projectByDescriptor.get(uriStr);
+               const previous = previousId === undefined ? undefined : this.projects.get(previousId);
+               const registering: unknown = this.orFallback(
                   'registerProject',
-                  () => `Failed to register "${project.id}" from ${uri.toString()}, so it counts only as far as it was registered`,
+                  () => `Failed to register "${project.id}" from ${uriStr}, so it counts only as far as it was registered`,
                   undefined,
                   () => this.registerProject(uri, project)
                );
-               // An override may throw before or after `super` registered it.
-               if (this.projects.get(project.id) === project && this.projectByDescriptor.get(uri.toString()) === project.id) {
-                  added.push(project.id);
+               if (isPromiseLike(registering)) {
+                  await registering;
+               }
+               // An override may throw before or after `super` registered it,
+               // or register a copy.
+               const registeredId = this.projectByDescriptor.get(uriStr);
+               const registered = registeredId === undefined ? undefined : this.projects.get(registeredId);
+               if (registered && registered !== previous) {
+                  added.push(registered.id);
                }
             }
          }
@@ -645,8 +654,9 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * Register `project` as the one the descriptor at `uri` describes,
     * replacing one registered under its id, and log the change. Discovery
     * and updates call it with what {@link loadDescriptor} returns. An
-    * override calls `super`, since the memberships are dropped here. A throw
-    * is logged, and the project counts as registered only if `super` ran.
+    * override calls `super`, since the memberships are dropped here, and may
+    * pass it a copy. An async one is awaited. A throw is logged, and the
+    * project counts as registered only if `super` ran.
     */
    protected registerProject(uri: URI, project: TProject): void {
       this.projects.set(project.id, project);
@@ -748,16 +758,20 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
          }
          if (newProject) {
             const loaded = newProject;
-            this.orFallback(
+            const registering: unknown = this.orFallback(
                'registerProject',
-               () => `Failed to register "${loaded.id}" from ${uri.toString()}, so it counts only as far as it was registered`,
+               () => `Failed to register "${loaded.id}" from ${uriStr}, so it counts only as far as it was registered`,
                undefined,
                () => this.registerProject(uri, loaded)
             );
-            // An override may throw before or after `super` registered it.
-            if (this.projects.get(loaded.id) !== loaded || this.projectByDescriptor.get(uriStr) !== loaded.id) {
-               newProject = undefined;
+            if (isPromiseLike(registering)) {
+               await registering;
             }
+            // An override may throw before or after `super` registered it,
+            // or register a copy.
+            const registeredId = this.projectByDescriptor.get(uriStr);
+            const registered = registeredId === undefined ? undefined : this.projects.get(registeredId);
+            newProject = registered !== previousProject ? registered : undefined;
          }
          if (newProject) {
             if (!previousProjectId) {
@@ -983,7 +997,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
 
    /**
     * Iterate the document set once, collecting URIs whose owning project is in
-    * the affected set. Override to add documents a change affects otherwise,
+    * the affected set, and those whose {@link computeProject} throws, since
+    * they may belong to it. Override to add documents a change affects otherwise,
     * such as those reached through a project's type, calling `super` to keep
     * the members. What it returns is relinked as the members are, in the
     * build of the change or in the follow-up build. A throw is logged, and
@@ -998,7 +1013,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
             continue;
          }
          const owning = this.getProject(document.uri);
-         if (owning && affectedProjectIds.has(owning.id)) {
+         // A membership that threw is not memoized.
+         if (owning ? affectedProjectIds.has(owning.id) : !this.membershipCache.has(uriStr)) {
             result.push(document.uri);
          }
       }
@@ -1299,7 +1315,8 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * collapses the repeated per-description / per-node calls to one per URI per rebuild.
     * Subclasses that additionally need O(1) per unique URI can maintain a reverse index.
     *
-    * A throw is logged, and `target` belongs to no project.
+    * A throw is logged, and `target` belongs to no project, but an update
+    * still relinks it.
     */
    protected computeProject(target: URI): TProject | undefined {
       // Direct hit on a descriptor URI is the owning project itself.
