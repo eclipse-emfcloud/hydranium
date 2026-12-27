@@ -58,7 +58,7 @@
     "yargs": "^17.7.3"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   },
   "//link:plugin": "The link is REPLACED on every build, start and e2e run (a cached build restores no `plugins/`), not preserved when present. `existsSync` follows a symlink, so it answers false for a DANGLING one — and then `symlinkSync` fails EEXIST on the link file that is sitting right there, with a message naming the target rather than the link. That is what a moved or renamed extension directory leaves behind, and the failure blames the wrong path. `plugins/` is generated output in full (`clean` removes it, the ignore rules cover it), so unconditional removal costs nothing a build does not rebuild. A link, a junction included, is unlinked rather than handed to a recursive remove that might reach `../vscode-servers` through it.",
   "//lint": "Only `test`: this app has no `src` — `theia build` assembles it from `src-gen`, which is generated and ignored. The e2e specs are the whole hand-written surface here, and they were linted by NOTHING until this script existed, which is how a phantom dependency on the example server (resolving through workspace hoisting alone) survived in a spec. The Playwright tier is deliberately outside `check`, so the `src`-block argument that a phantom import 'fails the test run on the spot' does not hold for it.",

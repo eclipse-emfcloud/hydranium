@@ -8,7 +8,7 @@
  ********************************************************************************/
 
 import { type Clock, Deferred, type ObservableValue, SystemClock } from '@hydranium/protocol';
-import { makeFakeClock, tick } from '@hydranium/protocol/testing';
+import { makeFakeClock, tick, waitFor } from '@hydranium/protocol/testing';
 import { describe, expect, it } from 'vitest';
 import {
    type DidChangeWatchedFilesParams,
@@ -494,23 +494,20 @@ describe('DefaultHydraniumDocumentUpdateHandler reason stamping', () => {
       expect((handler as { didCloseDocument?: unknown }).didCloseDocument).toBeUndefined();
    });
 
-   it('error path uses `services.Logger.error` instead of console.error', async () => {
+   it('logs a failed update through `services.Logger.error` instead of console.error', async () => {
       const loggedErrors: string[] = [];
       const services = makeServicesStub({ loggedErrors });
-      // Replace WorkspaceManager.ready with a rejecting promise so dispatch
-      // takes the .catch branch.
       const stubServices = services as unknown as {
-         workspace: { WorkspaceManager: { ready: Promise<unknown> } };
+         workspace: { DocumentBuilder: { scheduleUpdate: () => Promise<void> } };
       };
-      stubServices.workspace.WorkspaceManager.ready = Promise.reject(new Error('boom'));
+      stubServices.workspace.DocumentBuilder.scheduleUpdate = async () => {
+         throw new Error('boom');
+      };
       const handler = new DefaultHydraniumDocumentUpdateHandler(services);
       handler.didChangeContent({ document: { uri: 'file:///a.a' } } as TextDocumentChangeEvent<TextDocument>);
-      // Microtask flush so the .catch runs.
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await waitFor(() => loggedErrors.length > 0);
       expect(loggedErrors).toHaveLength(1);
-      expect(loggedErrors[0]).toMatch(/Workspace initialization failed/);
+      expect(loggedErrors[0]).toMatch(/Could not perform document update/);
       expect(loggedErrors[0]).toMatch(/boom/);
    });
 });

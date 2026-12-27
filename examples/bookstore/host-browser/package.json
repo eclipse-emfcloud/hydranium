@@ -28,8 +28,8 @@
     "@hydranium/protocol": "^1.0.0-next",
     "monaco-editor-core": "0.56.0",
     "reflect-metadata": "~0.2.2",
-    "vscode-jsonrpc": "9.0.3",
-    "vscode-languageserver-protocol": "3.18.4"
+    "vscode-jsonrpc": "10.0.2",
+    "vscode-languageserver-protocol": "3.18.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",
@@ -39,6 +39,6 @@
     "typescript": "^7.0.2"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   }
 }

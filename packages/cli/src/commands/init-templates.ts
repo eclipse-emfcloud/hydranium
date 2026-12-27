@@ -316,15 +316,15 @@ const HEAD_FRAMEWORK_DEPENDENCIES: Record<InitHead | 'base', readonly string[]> 
  */
 const HEAD_THIRD_PARTY_DEPENDENCIES: Record<InitHead | 'base', Readonly<Record<string, string>>> = {
    base: {
-      langium: '4.4.0',
+      langium: '4.5.0',
       // Exact, as are the protocol and transport it pins, so Langium and the
       // framework share their copies; across copies, an error a handler throws
       // or returns loses its code, and a later patch can pin another protocol.
-      'vscode-languageserver': '10.1.2',
-      'vscode-jsonrpc': '9.0.3',
-      'vscode-languageserver-protocol': '3.18.4',
+      'vscode-languageserver': '11.0.2',
+      'vscode-jsonrpc': '10.0.2',
+      'vscode-languageserver-protocol': '3.18.7',
       // The copy that protocol pins; a root without it takes the one Theia pins.
-      'vscode-languageserver-types': '3.18.4'
+      'vscode-languageserver-types': '3.18.6'
    },
    lsp: {},
    data: {},
@@ -370,7 +370,7 @@ const HOST_BROWSER_FRAMEWORK_DEPENDENCIES: Record<InitHead | 'base', readonly st
    glsp: ['@hydranium/glsp-client', '@hydranium/glsp-server']
 };
 const HOST_BROWSER_THIRD_PARTY_DEPENDENCIES: Record<InitHead | 'base', Readonly<Record<string, string>>> = {
-   base: { 'vscode-jsonrpc': '9.0.3', 'vscode-languageserver-protocol': '3.18.4' },
+   base: { 'vscode-jsonrpc': '10.0.2', 'vscode-languageserver-protocol': '3.18.7' },
    lsp: { 'monaco-editor-core': '0.56.0' },
    data: {},
    glsp: { '@eclipse-glsp/server': '2.8.0', 'reflect-metadata': '~0.2.2' }
@@ -386,7 +386,7 @@ const HOST_BROWSER_DEV_DEPENDENCIES: Readonly<Record<string, string>> = {
 };
 
 /** The language client both VS Code extensions start the server with. */
-const VSCODE_LANGUAGE_CLIENT: Readonly<Record<string, string>> = { 'vscode-languageclient': '10.1.2' };
+const VSCODE_LANGUAGE_CLIENT: Readonly<Record<string, string>> = { 'vscode-languageclient': '12.0.0' };
 
 /** The VS Code API's types, at the oldest VS Code both extensions run in, which `engines` names too. */
 const VSCODE_ENGINE = '^1.101.0';
@@ -407,7 +407,7 @@ const HOST_VSCODE_GLSP_THIRD_PARTY_DEPENDENCIES: Readonly<Record<string, string>
    '@eclipse-glsp/vscode-integration': '2.8.0',
    '@eclipse-glsp/vscode-integration-webview': '2.8.0',
    inversify: '^6.1.3',
-   'vscode-jsonrpc': '9.0.3'
+   'vscode-jsonrpc': '10.0.2'
 };
 
 /** What the data head adds to the VS Code extension: the Show Model command's socket to it. */
@@ -417,7 +417,7 @@ const HOST_VSCODE_DATA_FRAMEWORK_DEPENDENCIES: readonly string[] = [
    '@hydranium/protocol'
 ];
 // Exact, as the server's is: the socket's connection and the framework's must be one copy.
-const HOST_VSCODE_DATA_THIRD_PARTY_DEPENDENCIES: Readonly<Record<string, string>> = { 'vscode-jsonrpc': '9.0.3' };
+const HOST_VSCODE_DATA_THIRD_PARTY_DEPENDENCIES: Readonly<Record<string, string>> = { 'vscode-jsonrpc': '10.0.2' };
 
 /** The VS Code extension's tools: the smoke tier, the download it runs in, the type check and the watch. */
 const HOST_VSCODE_DEV_DEPENDENCIES: Readonly<Record<string, string>> = {
@@ -468,12 +468,18 @@ function installsVitest41(npmVersion: string | undefined): boolean {
 
 /**
  * Whether the scaffold holds `vitest` below 4.1, whose peer set crashes npm
- * before 11.6 (every npm a Node 22 release bundles) on the first install. Only a
- * workspace root declaring a newer npm lifts it, and only when `init` runs under
- * an npm known to be newer: npm does not enforce `packageManager`.
+ * before 11.6 (every npm a Node 22 release bundles) on the first install. A
+ * workspace root declaring a newer npm lifts it, but only when `init` runs under
+ * an npm known to be newer: npm does not enforce `packageManager`. A workspace
+ * whose root or member already declares `vitest` from 4.1 lifts it too, since
+ * that workspace needs the newer npm already and a held copy would be a second
+ * one.
  */
 function pinsVitest(composition: InitComposition): boolean {
    const workspace = composition.packaging.workspace;
+   if (workspace?.declaresVitestFrom41 === true) {
+      return false;
+   }
    return !(installsVitest41(workspace?.packageManagerNpm) && installsVitest41(workspace?.npmVersion));
 }
 
@@ -589,13 +595,13 @@ __DEPENDENCIES__
     "@hydranium/cli": "__FRAMEWORK_PIN__",
     "@types/node": "^22.0.0",
     "concurrently": "^9.0.0",
-    "langium-cli": "4.4.0",
+    "langium-cli": "4.5.0",
     "rimraf": "^5.0.0",
     "typescript": "^7.0.2",
     "vitest": "__VITEST__"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   },
   "hydranium": {
     "services": "./lib/node/services.js"
@@ -1937,9 +1943,9 @@ function readme(composition: InitComposition): string {
       'atomic set and depends on a single physical copy, so a floating range can',
       'silently resolve a second one.',
       '',
-      '`vscode-languageserver` is pinned to `10.1.2`, and',
-      '`vscode-languageserver-protocol` and `vscode-jsonrpc` to the `3.18.4` and',
-      '`9.0.3` it pins, so Langium, the LSP connection and the framework share one',
+      '`vscode-languageserver` is pinned to `11.0.2`, and',
+      '`vscode-languageserver-protocol` and `vscode-jsonrpc` to the `3.18.7` and',
+      '`10.0.2` it pins, so Langium, the LSP connection and the framework share one',
       'copy of each. With two, an error a Langium handler returns, such as a request',
       'for a document the server does not have, reaches the client as a result, and a',
       'framework error your own LSP handler throws loses its code.',
@@ -2300,7 +2306,7 @@ ${dependencyLines}  "devDependencies": {
     "typescript": "^7.0.2"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   }
 }
 `;
@@ -2444,7 +2450,7 @@ ${sortedBlock(dependencies, '    ')}
     "typescript": "^7.0.2"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   }
 }
 `;
@@ -2545,7 +2551,7 @@ ${sortedBlock(dependencies, '    ')}
 ${sortedBlock(HOST_BROWSER_DEV_DEPENDENCIES, '    ')}
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   }
 }
 `;
@@ -3803,7 +3809,7 @@ const THEIA_THIRD_PARTY_DEPENDENCIES: Record<InitHead | 'base', Readonly<Record<
       '@theia/filesystem': THEIA_VERSION,
       '@theia/output': THEIA_VERSION,
       inversify: '^6.1.3',
-      'vscode-jsonrpc': '9.0.3'
+      'vscode-jsonrpc': '10.0.2'
    },
    lsp: {},
    data: { '@theia/workspace': THEIA_VERSION },
@@ -3918,7 +3924,7 @@ ${sortedBlock(dependencies, '    ')}
 ${sortedBlock({ '@types/node': '^22.0.0', rimraf: '^5.0.0', typescript: '^7.0.2' }, '    ')}
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   },
   "theiaExtensions": ${jsonAt(theiaExtensionEntries(composition), '  ')}
 }
@@ -4147,7 +4153,7 @@ ${sortedBlock(dependencies, '    ')}
 ${sortedBlock(devDependencies, '    ')}
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   },
   "theia": ${jsonAt(theia, '  ')}
 }
@@ -4417,7 +4423,7 @@ ${sortedBlock(dependencies, '    ')}
 ${sortedBlock(devDependencies, '    ')}
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   },
   "theia": ${jsonAt(theia, '  ')}
 }
@@ -4585,7 +4591,7 @@ ${Object.entries(scripts)
 ${sortedBlock(devDependencies, '    ')}
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   },
   "hydranium": {
     "services": "./server/lib/node/services.js"

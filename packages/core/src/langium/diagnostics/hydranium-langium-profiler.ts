@@ -8,7 +8,7 @@
  ********************************************************************************/
 
 import { Format, Logger, type Tracer } from '@hydranium/protocol';
-import { DefaultLangiumProfiler, MultiMap, type ProfilingCategory, type ProfilingRecord, ProfilingTask } from '@hydranium/langium';
+import { DefaultLangiumProfiler, type ProfilingCategory, ProfilingTask } from '@hydranium/langium';
 import { type LogNameOptions } from './logger.js';
 import { type ServerSharedServicesMinimal } from '../shared-services.js';
 
@@ -96,24 +96,7 @@ export class HydraniumLangiumProfiler extends DefaultLangiumProfiler {
       if (!this.isActive(category)) {
          throw new Error(`Category "${category}" is not active.`);
       }
-      return new ProfilingTask(record => this.records.add(category, this.captureRecord(record)), taskId);
-   }
-
-   /**
-    * Snapshot a completed record's `entries` into an independent {@link MultiMap}.
-    * {@link ProfilingTask.stop} clears its `entries` immediately after invoking
-    * this callback, and the record holds that map by reference — so the read
-    * MUST happen now (the stock `dumpRecord` reads synchronously here too).
-    * Deferring to {@link flush} without this copy would see emptied entries.
-    */
-   protected captureRecord(record: ProfilingRecord): ProfilingRecord {
-      const entries = new MultiMap<string, number>();
-      for (const key of record.entries.keys()) {
-         for (const value of record.entries.get(key)) {
-            entries.add(key, value);
-         }
-      }
-      return { ...record, entries };
+      return new ProfilingTask(record => this.records.add(category, record), taskId);
    }
 
    /**

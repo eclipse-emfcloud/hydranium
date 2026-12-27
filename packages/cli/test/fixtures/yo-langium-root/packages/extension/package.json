@@ -18,12 +18,12 @@
   },
   "dependencies": {
     "hello-world-language": "0.0.1",
-    "vscode-languageclient": "~10.1.0",
-    "vscode-languageserver": "~10.1.0"
+    "vscode-languageclient": "~12.0.0",
+    "vscode-languageserver": "~11.0.2"
   },
   "devDependencies": {
-    "@types/vscode": "~1.91.0",
-    "concurrently": "~10.0.4",
+    "@types/vscode": "~1.120.0",
+    "concurrently": "~10.0.7",
     "esbuild": "0.28.2"
   },
   "contributes": {
@@ -52,7 +52,7 @@
     "onLanguage:hello-world"
   ],
   "engines": {
-    "vscode": "^1.91.0"
+    "vscode": "^1.123.0"
   },
   "vsce": {
     "dependencies": false

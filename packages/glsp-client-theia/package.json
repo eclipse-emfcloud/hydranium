@@ -80,7 +80,7 @@
     "rimraf": "^5.0.0",
     "snabbdom": "3.5.1",
     "typescript": "^7.0.2",
-    "vscode-jsonrpc": "9.0.3"
+    "vscode-jsonrpc": "10.0.2"
   },
   "peerDependencies": {
     "@eclipse-glsp/client": "^2.7.0",
@@ -93,10 +93,10 @@
     "@theia/workspace": "^1.70.0",
     "inversify": "^6.1.3",
     "snabbdom": "~3.5.1",
-    "vscode-jsonrpc": "^9.0.3"
+    "vscode-jsonrpc": "^10.0.2"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.22.2"
   },
   "//exports": "The stylesheet key is an ASSET entry, not a module subpath, and it is spelled as the exact filename rather than `./style/*` so nothing becomes reachable automatically — the same no-wildcard property every other key here has. It exists because the widget's own import is package-RELATIVE, which `exports` does not gate, so the map's silence broke nobody inside the package while blocking every adopter who wants to `@import` the sheet, re-bundle it or override it by specifier; that failure reads as \"not exported under the conditions\" rather than as a missing entry. `tsc` emits no assets, so no build step produces the target; `check:exports` asserts that the file exists and is covered by `files`, which is the pair of mistakes an asset key can actually make.",
   "//peerDependencies": "`vscode-jsonrpc` is a peer because the client loads its `browser` entry for one effect: GLSP's Theia channel connection requires the top-level copy's root entry, which installs no runtime layer, so without that entry the frontend receives no message. A peer resolves to that same top-level copy. The caret matches the other framework packages.",

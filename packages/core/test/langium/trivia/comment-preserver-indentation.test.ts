@@ -30,8 +30,7 @@ import {
    URI,
    type Grammar,
    type LangiumCoreServices,
-   type LangiumDocument,
-   type LexerResult
+   type LangiumDocument
 } from '@hydranium/langium';
 import { describe, expect, it } from 'vitest';
 import { DefaultNameProvider } from '../../../src/langium/naming/name-provider.js';
@@ -115,32 +114,12 @@ function makeGrammar(): Grammar {
    );
 }
 
-type Token = LexerResult['tokens'][number];
-
-/** Measures indentation on significant lines only, as Python and YAML do. */
-class CommentLineSkippingTokenBuilder extends IndentationAwareTokenBuilder {
-   protected override indentMatcher(text: string, offset: number, tokens: Token[], groups: Record<string, Token[]>) {
-      return isCommentLine(text, offset) ? null : super.indentMatcher(text, offset, tokens, groups);
-   }
-
-   protected override dedentMatcher(text: string, offset: number, tokens: Token[], groups: Record<string, Token[]>) {
-      return isCommentLine(text, offset) ? null : super.dedentMatcher(text, offset, tokens, groups);
-   }
-}
-
-function isCommentLine(text: string, offset: number): boolean {
-   return /^[\t ]*#/.test(text.slice(offset, text.indexOf('\n', offset) + 1 || undefined));
-}
-
 interface IndentedLanguage {
    readonly preserver: CommentPreserver;
    parse(text: string): LangiumDocument;
 }
 
-function makeIndentedLanguage(
-   tokenBuilder: () => IndentationAwareTokenBuilder,
-   Preserver: typeof CommentPreserver = CommentPreserver
-): IndentedLanguage {
+function makeIndentedLanguage(Preserver: typeof CommentPreserver = CommentPreserver): IndentedLanguage {
    const shared = inject(createDefaultSharedCoreModule(EmptyFileSystem), {
       AstReflection: () =>
          makeFakeReflection({
@@ -152,7 +131,10 @@ function makeIndentedLanguage(
    const language: LangiumCoreServices = inject(createDefaultCoreModule({ shared }), {
       Grammar: () => makeGrammar(),
       LanguageMetaData: () => ({ languageId: 'indented', fileExtensions: ['.x'], caseInsensitive: false, mode: 'development' as const }),
-      parser: { TokenBuilder: tokenBuilder, Lexer: (services: LangiumCoreServices) => new IndentationAwareLexer(services) }
+      parser: {
+         TokenBuilder: () => new IndentationAwareTokenBuilder(),
+         Lexer: (services: LangiumCoreServices) => new IndentationAwareLexer(services)
+      }
    });
    shared.ServiceRegistry.register(language);
    const sharedServices = {
@@ -174,11 +156,8 @@ function makeIndentedLanguage(
    return { preserver, parse: text => shared.workspace.LangiumDocumentFactory.fromString(text, URI.parse('file:///a.x')) };
 }
 
-describe.each([
-   ['a lexer that measures comment lines', () => new IndentationAwareTokenBuilder()],
-   ['a lexer that skips comment lines', () => new CommentLineSkippingTokenBuilder()]
-])('CommentPreserver with %s', (_lexer, tokenBuilder) => {
-   const { preserver, parse } = makeIndentedLanguage(tokenBuilder);
+describe('CommentPreserver with an indentation-aware lexer', () => {
+   const { preserver, parse } = makeIndentedLanguage();
 
    /** `source` after a write whose serializer emitted `serialized`. */
    function write(source: string, serialized: string): string {
@@ -236,13 +215,13 @@ describe.each([
 });
 
 describe('CommentPreserver with a lexer that reports an error the parser does not see', () => {
-   /** Places the comment at a column no enclosing block opened, an invalid dedent. */
+   /** Moves the line it comments to a column no enclosing block opened, an invalid dedent. */
    class MisplacingCommentPreserver extends CommentPreserver {
       protected override spliceComments(serialized: string): string {
-         return serialized.replace('    member w', '  # about w\n    member w');
+         return serialized.replace('    member w', '  member w # about w');
       }
    }
-   const { preserver, parse } = makeIndentedLanguage(() => new IndentationAwareTokenBuilder(), MisplacingCommentPreserver);
+   const { preserver, parse } = makeIndentedLanguage(MisplacingCommentPreserver);
 
    it('writes without the comments when their placement is an invalid dedent', () => {
       const document = parse('element a:\n    member x\n    # about w\n    member w\n');

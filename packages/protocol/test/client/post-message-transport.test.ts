@@ -11,7 +11,7 @@
  * The webview half of the clone hop, tested in the package that ships it.
  *
  * No `MessageConnection` is built here, on purpose and for the same reason the
- * module under test does not build one: vscode-jsonrpc 9's package ROOT installs
+ * module under test does not build one: vscode-jsonrpc's package ROOT installs
  * no runtime abstraction layer and throws on the first message. The reader and
  * the writer are the whole surface, so they are driven directly.
  */

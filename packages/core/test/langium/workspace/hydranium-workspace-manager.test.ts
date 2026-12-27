@@ -9,7 +9,6 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Logger, NoopLogger, type Project, type Tracer } from '@hydranium/protocol';
-import { tick } from '@hydranium/protocol/testing';
 import { type CapturedLine, makeCapturingLogger } from '../../../src/testing/make-test-tracer.js';
 import {
    type AstNode,
@@ -575,9 +574,6 @@ describe('DefaultHydraniumWorkspaceManager after a failed initial build', () => 
       mgr.startupError = startupError;
       await expect(mgr.initializeWorkspace([])).rejects.toBe(startupError);
       await expect(mgr.workspaceInitialized).rejects.toBe(startupError);
-      // A rejected `ready` nobody waits on would reach the process listener,
-      // which logs through this tracer, on a later turn.
-      await tick();
       return lines.filter(line => line.level === 'error');
    }
 
@@ -587,15 +583,16 @@ describe('DefaultHydraniumWorkspaceManager after a failed initial build', () => 
       expect(await errorsFor(new Error('Connection is disposed.'))).toEqual([]);
    });
 
-   it('rejects ready when startup throws, so its waiters fail rather than wait forever', async () => {
+   it('resolves ready when startup throws before loading, so document updates do not wait for a restart', async () => {
       const mgr = new FailingWorkspaceManager(makeStubs(new FakeProjectManager()).services);
       const startupError = new Error('boom');
       mgr.startupError = startupError;
 
       await expect(mgr.initializeWorkspace([])).rejects.toBe(startupError);
 
-      // Raced against a settled marker, so a pending `ready` fails here rather than timing out.
-      await expect(Promise.race([mgr.ready, Promise.resolve('pending')])).rejects.toBe(startupError);
+      // Raced against a marker a macrotask later, so a pending `ready` fails here rather than timing out.
+      const pending = new Promise(resolve => setImmediate(() => resolve('pending')));
+      await expect(Promise.race([mgr.ready.then(() => 'ready'), pending])).resolves.toBe('ready');
    });
 });
 
@@ -973,7 +970,7 @@ describe('DefaultHydraniumWorkspaceManager loading the workspace documents', () 
       expect(reads).toBe(2);
    });
 
-   it('rejects with the second read error when the file is still there, or the provider cannot say', async () => {
+   it('skips with a warning naming the second read error when the file is still there, or the provider cannot say', async () => {
       // A fresh error per read, so only the second read's can match.
       const failingReads = (): { readonly second: () => Error | undefined; readonly load: () => Promise<never> } => {
          const errors: Error[] = [];
@@ -987,17 +984,22 @@ describe('DefaultHydraniumWorkspaceManager loading the workspace documents', () 
          };
       };
 
+      const warningsFor = async (options: Omit<LoadOptions, 'files' | 'tracer'>): Promise<string[]> => {
+         const { tracer, lines } = makeCapturingTracer();
+         await expect(setup({ ...options, files: [], tracer }).runLoadTraversedDocument(FILES[0])).resolves.toBeUndefined();
+         return lines.filter(line => line.level === 'warn').map(line => line.message);
+      };
+
       const stillThere = failingReads();
-      const rejection = setup({ files: [], load: stillThere.load }).runLoadTraversedDocument(FILES[0]);
-      await expect(rejection).rejects.toThrow('read 2');
-      await expect(rejection).rejects.toBe(stillThere.second());
+      const warnings = await warningsFor({ load: stillThere.load });
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(FILES[0].toString());
+      expect(warnings[0]).toContain(stillThere.second()?.message);
       const unanswered = async (): Promise<boolean> => {
          throw new Error('provider down');
       };
       const cannotSay = failingReads();
-      await expect(setup({ files: [], load: cannotSay.load, exists: unanswered }).runLoadTraversedDocument(FILES[0])).rejects.toThrow(
-         'read 2'
-      );
+      expect(await warningsFor({ load: cannotSay.load, exists: unanswered })).toEqual([expect.stringContaining('read 2')]);
    });
 
    it('rejects on cancellation, even for a file that no longer exists', async () => {
@@ -1007,6 +1009,19 @@ describe('DefaultHydraniumWorkspaceManager loading the workspace documents', () 
             throw OperationCancelled;
          },
          exists: async () => false
+      });
+
+      await expect(mgr.runLoadTraversedDocument(FILES[0])).rejects.toBe(OperationCancelled);
+   });
+
+   it('rejects on a cancellation during the second read', async () => {
+      let reads = 0;
+      const mgr = setup({
+         files: [],
+         load: async () => {
+            reads++;
+            throw reads === 1 ? new Error('EACCES: permission denied') : OperationCancelled;
+         }
       });
 
       await expect(mgr.runLoadTraversedDocument(FILES[0])).rejects.toBe(OperationCancelled);

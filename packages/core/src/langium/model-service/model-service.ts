@@ -510,14 +510,14 @@ export class DefaultModelService<
             await services.workspace.WorkspaceManager?.workspaceInitialized;
          } catch {
             // NEVER rejects, deliberately. This gate is about TIMING — "the
-            // initial build has finished" — not about whether it succeeded, and
-            // the workspace manager's `ready` (what it replaced) rejects only on
-            // a failed startup. `workspaceInitialized` also rejects on a
-            // cancelled initial build (routine — any write preempts one) and on
-            // a failed one (e.g. a disposed connection at teardown).
-            // Propagating either would fail every `waitForReady` for the rest
-            // of the process lifetime, a far worse failure than the late gate
-            // this exists to fix. The workspace manager logs the outcome.
+            // initial build has finished" — not about whether it succeeded,
+            // like the workspace manager's `ready`, which it replaced.
+            // `workspaceInitialized` rejects on a cancelled initial build
+            // (routine — any write preempts one) and on a failed one (e.g. a
+            // disposed connection at teardown). Propagating either would fail
+            // every `waitForReady` for the rest of the process lifetime, a far
+            // worse failure than the late gate this exists to fix. The
+            // workspace manager logs the outcome.
          }
       })();
       // One persistent listener mirroring non-LSP-client changes back to the LSP

@@ -88,9 +88,9 @@ ranged: the framework treats `langium` and its `vscode-*` chain as one
 atomic set and depends on a single physical copy, so a floating range can
 silently resolve a second one.
 
-`vscode-languageserver` is pinned to `10.1.2`, and
-`vscode-languageserver-protocol` and `vscode-jsonrpc` to the `3.18.4` and
-`9.0.3` it pins, so Langium, the LSP connection and the framework share one
+`vscode-languageserver` is pinned to `11.0.2`, and
+`vscode-languageserver-protocol` and `vscode-jsonrpc` to the `3.18.7` and
+`10.0.2` it pins, so Langium, the LSP connection and the framework share one
 copy of each. With two, an error a Langium handler returns, such as a request
 for a document the server does not have, reaches the client as a result, and a
 framework error your own LSP handler throws loses its code.

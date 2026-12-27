@@ -32,6 +32,7 @@ import {
    findOxlintConfig,
    findFormatterPrintWidth,
    findPackageManagerNpm,
+   workspaceDeclaresVitestFrom41,
    workspaceGlobCovers
 } from '../src/commands/init-workspace.js';
 
@@ -275,6 +276,40 @@ describe('findOxlintConfig', () => {
       expect(findOxlintConfig(ROOT, fakeProbe({ 'oxlint.config.cjs': 'module.exports = {};' }))).toBe('oxlint.config.cjs');
       expect(findOxlintConfig(ROOT, fakeProbe({ '.oxlintrc.json': {} }))).toBe('.oxlintrc.json');
       expect(findOxlintConfig(ROOT, fakeProbe({ 'eslint.config.js': {} }))).toBeUndefined();
+   });
+});
+
+describe('workspaceDeclaresVitestFrom41', () => {
+   const declares = (vitest: string, field = 'devDependencies', at = 'packages/one/package.json'): boolean =>
+      workspaceDeclaresVitestFrom41(
+         ROOT,
+         ['packages/*'],
+         fakeProbe({ 'package.json': { workspaces: ['packages/*'] }, 'packages/one/package.json': {}, [at]: { [field]: { vitest } } })
+      );
+
+   it.each([
+      ['~4.1.10', true],
+      ['^4.1.0', true],
+      ['>=4.2', true],
+      ['4.1.0', true],
+      ['^5.0.0', true],
+      ['~4.0.18', false],
+      ['^4.0.0', false],
+      ['^3.2.0', false],
+      ['latest', false]
+   ])('reads a member declaring vitest %s as %s', (range, expected) => {
+      expect(declares(range)).toBe(expected);
+   });
+
+   it('reads the root and dependencies too', () => {
+      expect(declares('~4.1.10', 'devDependencies', 'package.json')).toBe(true);
+      expect(declares('~4.1.10', 'dependencies')).toBe(true);
+   });
+
+   it('is false for a workspace without vitest', () => {
+      expect(workspaceDeclaresVitestFrom41(ROOT, ['packages/*'], fakeProbe({ 'package.json': { workspaces: ['packages/*'] } }))).toBe(
+         false
+      );
    });
 });
 

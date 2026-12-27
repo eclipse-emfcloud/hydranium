@@ -244,7 +244,7 @@ function writeConsumer(packages: Map<string, string>): void {
             version: '0.0.0',
             private: true,
             type: 'module',
-            engines: { node: '>=22.13' },
+            engines: { node: '>=22.22.2' },
             dependencies,
             devDependencies: { '@types/node': '^22.0.0', typescript: '^5.8.0' }
          },
@@ -370,9 +370,9 @@ function workspaceArgs(workspace: string | undefined): string[] {
 }
 
 const WIRE_STACK_PINS: ReadonlyArray<readonly [string, string]> = [
-   ['langium', '4.4.0'],
-   ['vscode-jsonrpc', '9.0.3'],
-   ['vscode-languageserver-protocol', '3.18.4']
+   ['langium', '4.5.0'],
+   ['vscode-jsonrpc', '10.0.2'],
+   ['vscode-languageserver-protocol', '3.18.7']
 ];
 
 /**
@@ -405,7 +405,7 @@ function assertSingleCopies(
 }
 
 /**
- * Assert one physical 9.x `vscode-jsonrpc`. A second leaves an LSP handler's
+ * Assert one physical 10.x `vscode-jsonrpc`. A second leaves an LSP handler's
  * framework error without its code; the 8.x copies `@eclipse-glsp/*` nest are its own.
  */
 function assertOneTransport(installRoot: string, lsEnv: NodeJS.ProcessEnv, workspace?: string): void {
@@ -417,9 +417,9 @@ function assertOneTransport(installRoot: string, lsEnv: NodeJS.ProcessEnv, works
       .trim()
       .split('\n')
       .filter(path => path.endsWith('/node_modules/vscode-jsonrpc'))
-      .filter(path => (JSON.parse(readFileSync(join(path, 'package.json'), 'utf8')) as InstalledManifest).version?.startsWith('9.'));
+      .filter(path => (JSON.parse(readFileSync(join(path, 'package.json'), 'utf8')) as InstalledManifest).version?.startsWith('10.'));
    if (copies.length !== 1)
-      throw new Error(`expected one physical 9.x vscode-jsonrpc install, found ${copies.length}: ${copies.join(', ')}`);
+      throw new Error(`expected one physical 10.x vscode-jsonrpc install, found ${copies.length}: ${copies.join(', ')}`);
 }
 
 const install = ['install', '--strict-peer-deps', '--no-audit', '--no-fund'];
@@ -466,14 +466,15 @@ const SCAFFOLD_SHAPES: readonly ScaffoldShape[] = [
    { label: 'standalone, LSP only', heads: 'lsp', hosts: 'browser,vscode', vitest: '~4.0.18' },
    { label: 'workspace member, all heads', heads: 'lsp,data,glsp', hosts: 'browser', monorepo: true, vitest: '~4.0.18' },
    { label: 'workspace member under its root npm, LSP only', heads: 'lsp', monorepo: true, npm: WORKSPACE_NPM, vitest: '^4.0.0' },
-   // npm 11.6 or later, because the root's own `vitest` 4.1 crashes an earlier one.
+   // npm 11.6 or later, because the root's own `vitest` 4.1 crashes an earlier
+   // one. That root declares it, so `init` shares it rather than holding one.
    {
       label: 'workspace member of a generator-langium root, LSP only',
       heads: 'lsp',
       monorepo: true,
       yoRoot: true,
       npm: WORKSPACE_NPM,
-      vitest: '~4.0.18'
+      vitest: '^4.0.0'
    }
 ];
 
@@ -599,7 +600,7 @@ function checkScaffoldShape(shape: ScaffoldShape, index: number, cli: string, ca
    const singleCopyScope = shape.yoRoot ? undefined : member;
    assertSingleCopies(
       ['langium', 'vscode-languageserver-protocol', ...glspSingles],
-      [['langium', '4.4.0']],
+      [['langium', '4.5.0']],
       installRoot,
       installEnv,
       singleCopyScope

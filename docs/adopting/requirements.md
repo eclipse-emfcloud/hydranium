@@ -3,11 +3,11 @@
 What your project must satisfy before `@hydranium/*` installs and compiles.
 The one that surprises people is the single physical copy of Langium.
 
-## Node 22.13 or newer
+## Node 22.22.2 or newer
 
-The packages declare this floor in `engines.node`. The Theia client packages
-are CommonJS and `require()` the ES-module heads, which Node supports
-unflagged only from 22.13.
+The packages declare this floor in `engines.node`, the oldest Node Langium
+supports. Above it, Langium supports only 24.15.0 or later on 24, and 26 or
+newer, which a floor cannot express: avoid Node 23, 25 and 24 below 24.15.0.
 
 ## npm 11.6 or newer, or `vitest` below 4.1
 
@@ -16,7 +16,8 @@ fresh install that includes `vitest` 4.1 or later, with `Cannot read
 properties of null (reading 'edgesOut')`
 ([npm/cli#8261](https://github.com/npm/cli/issues/8261)). `init` holds the
 scaffold's `vitest` at `~4.0.18`, unless it can tell that every npm installing
-the project is 11.6 or later. Raise the hold yourself once that is true.
+the project is 11.6 or later, or a package of your workspace already declares
+`vitest` 4.1 or later. Raise the hold yourself once that is true.
 
 ## One physical copy of Langium, and the wire stack pinned under it
 
@@ -34,16 +35,16 @@ framework on the other:
 
 Declare these exact versions, as `init` does:
 
-- `langium` `4.4.0`
-- `vscode-languageserver` `10.1.2`
-- `vscode-languageserver-protocol` `3.18.4`
-- `vscode-jsonrpc` `9.0.3`
-- `vscode-languageserver-types` `3.18.4`
+- `langium` `4.5.0`
+- `vscode-languageserver` `11.0.2`
+- `vscode-languageserver-protocol` `3.18.7`
+- `vscode-jsonrpc` `10.0.2`
+- `vscode-languageserver-types` `3.18.6`
 
 The LSP stack is pinned with Langium because each
 `vscode-languageserver-protocol` release pins its own `vscode-jsonrpc` and
-`vscode-languageserver-types` exactly. Any protocol release other than `3.18.4`
-brings a second copy of each beside the ones `vscode-languageserver@10.1.2`
+`vscode-languageserver-types` exactly. Any protocol release other than `3.18.7`
+brings a second copy of each beside the ones `vscode-languageserver@11.0.2`
 uses. Bump `langium` and this stack together.
 
 With a Theia host, also pin every `@theia/*` package at one exact version.
@@ -51,20 +52,19 @@ GLSP's Theia integration accepts any Theia from 1.66, so without a pin of your
 own npm installs the newest Theia beside yours. Theia 1.74 pins
 `vscode-languageserver-protocol` `3.17.5`, which pins
 `vscode-languageserver-types` `3.17.5`; that copy takes the top of the tree
-unless you pin `3.18.4`.
+unless you pin `3.18.6`.
 
-With a VS Code host, also pin `vscode-languageclient` `10.1.2`. Each release
-pins `vscode-languageserver-protocol` exactly, and only `10.1.2` pins `3.18.4`.
+With a VS Code host, also pin `vscode-languageclient` `12.0.0`. Each release
+pins `vscode-languageserver-protocol` exactly, and `12.0.0` pins `3.18.7`.
 Its package exports `vscode-languageclient/node`, so an import of
 `vscode-languageclient/node.js` no longer resolves.
 
 The framework's peer ranges follow the same chain. `@hydranium/core` declares
-`vscode-languageserver` at `~10.1.2` and `vscode-languageserver-protocol` at
-`>=3.18.4 <3.18.5`, and every head declares `vscode-jsonrpc` at `^9.0.3`.
-Protocol `3.18.5` pins `vscode-jsonrpc` `10.0.0`, so the protocol range stops
-below it, although Langium's `~3.18.2` admits it. If you declare a version
-outside a range, npm refuses the install with `ERESOLVE` and names the
-required and the found version.
+`vscode-languageserver` at `~11.0.2` and `vscode-languageserver-protocol` at
+`>=3.18.7 <3.18.8`, and every head declares `vscode-jsonrpc` at `^10.0.2`. The
+protocol range admits one release because each release pins its own
+`vscode-jsonrpc`. If you declare a version outside a range, npm refuses the
+install with `ERESOLVE` and names the required and the found version.
 
 Pins take effect only on a from-scratch install. Deleting the lockfile alone
 leaves stale nested copies behind:
@@ -82,10 +82,10 @@ member's `langium` or LSP packages can take the top, and your package gets its
 own copies beside the framework's, even of the same versions.
 
 **With yarn 1,** also declare
-`"resolutions": { "**/langium/vscode-languageserver-protocol": "3.18.4" }`.
-npm settles Langium's `~3.18.2` on your declared `3.18.4`. Yarn 1 nests the
+`"resolutions": { "**/langium/vscode-languageserver-protocol": "3.18.7" }`.
+npm settles Langium's `~3.18.7` on your declared `3.18.7`. Yarn 1 nests the
 newest 3.18 under `langium` instead. Do not add a resolution for
-`vscode-jsonrpc`: it would force GLSP's own copy onto 9.x, and GLSP fails at
+`vscode-jsonrpc`: it would force GLSP's own copy onto 10.x, and GLSP fails at
 startup.
 
 ## TypeScript 5.4 or newer
@@ -113,7 +113,7 @@ declares it itself.
 
 ## A resolver that reads `exports`
 
-Every 9.x release of `vscode-jsonrpc` ships an `exports` map and no `main` or
+Every 10.x release of `vscode-jsonrpc` ships an `exports` map and no `main` or
 `typings` field. Under classic `moduleResolution: "Node"`, TypeScript ignores
 `exports`, so it fails with
 `TS2307: Cannot find module 'vscode-jsonrpc'` before reaching any Hydranium
@@ -188,7 +188,7 @@ under `node --experimental-vm-modules`, and either:
 
 ### Why `vscode-jsonrpc@8` is not a way out
 
-Every protocol release in the Langium chain pins a 9.x exactly, so installing
+Every protocol release in the Langium chain pins a 10.x exactly, so installing
 `8.x` adds a copy beside Langium's rather than replacing it.
 
 ### Several copies of `vscode-jsonrpc` in one install

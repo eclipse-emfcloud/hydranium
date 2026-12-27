@@ -186,6 +186,8 @@ export interface WorkspaceDetection {
    readonly oxlintConfig?: string;
    /** The npm version the root's `packageManager` field declares, when it names npm. */
    readonly packageManagerNpm?: string;
+   /** Whether the root or a member already declares `vitest` from 4.1, which only npm 11.6 or later installs. */
+   readonly declaresVitestFrom41?: boolean;
 }
 
 /**
@@ -412,6 +414,40 @@ export function parseNpmVersion(spec: string | undefined): string | undefined {
    return /^npm[@/](\d+\.\d+\.\d+(?:-[\w.]+)?)/.exec(spec ?? '')?.[1];
 }
 
+/**
+ * Whether the root or a member already declares `vitest` from 4.1. Such a
+ * workspace needs npm 11.6 already, so holding the scaffold below 4.1 saves no
+ * older npm and only installs a second `vitest`, which a strict peer install
+ * refuses.
+ */
+export function workspaceDeclaresVitestFrom41(rootDir: string, workspaces: readonly string[], probe: WorkspaceProbe): boolean {
+   const directories = [rootDir, ...workspaces.flatMap(glob => expandWorkspaceGlob(rootDir, glob, probe))];
+   return directories.some(directory => {
+      const manifest = probe.readJson(path.join(directory, 'package.json'));
+      return (
+         isJsonObject(manifest) &&
+         ['dependencies', 'devDependencies'].some(field => {
+            const block = manifest[field];
+            const range = isJsonObject(block) ? block.vitest : undefined;
+            return typeof range === 'string' && startsFromVitest41(range);
+         })
+      );
+   });
+}
+
+/**
+ * Whether a `vitest` range starts at 4.1 or later. Reads only the first
+ * version of the range, so `>=4.0 <4.1 || ^4.2` counts as 4.0.
+ */
+function startsFromVitest41(range: string): boolean {
+   const match = /^\s*(?:[~^=]|>=)?\s*v?(\d+)\.(\d+)/.exec(range);
+   if (match === null) {
+      return false;
+   }
+   const [major, minor] = [Number(match[1]), Number(match[2])];
+   return major > 4 || (major === 4 && minor >= 1);
+}
+
 /** POSIX-style relative path, which is what both `extends` and `--prefix` want on every platform. */
 function posixRelative(from: string, to: string): string {
    return path.relative(from, to).split(path.sep).join('/');
@@ -452,6 +488,7 @@ export function detectWorkspace(targetDir: string, probe: WorkspaceProbe): Works
       printWidth: findFormatterPrintWidth(rootDir, probe),
       eslintConfig: findEslintConfig(rootDir, probe),
       oxlintConfig: findOxlintConfig(rootDir, probe),
-      packageManagerNpm: findPackageManagerNpm(rootDir, probe)
+      packageManagerNpm: findPackageManagerNpm(rootDir, probe),
+      declaresVitestFrom41: workspaceDeclaresVitestFrom41(rootDir, workspaces, probe)
    };
 }
