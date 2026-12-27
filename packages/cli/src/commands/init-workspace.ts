@@ -221,49 +221,64 @@ function readWorkspaces(rootDir: string, probe: WorkspaceProbe): string[] {
    return manifest.workspaces.filter((entry): entry is string => typeof entry === 'string');
 }
 
-/** Match one path segment against a glob segment, where `*` stands for "any run of non-separator". */
-function segmentMatches(glob: string, segment: string): boolean {
-   const source = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
-   return new RegExp(`^${source}$`).test(segment);
+/** A `workspaces` entry without its `!` markers and leading `./`, as npm matches it. */
+function workspaceGlobPattern(entry: string): string {
+   return entry.replace(/^!+/, '').replace(/^\.?\/+/, '');
+}
+
+/** True when the glob of a `workspaces` entry covers a repo-relative path. */
+export function workspaceGlobCovers(entry: string, relativePath: string): boolean {
+   // The trailing slash lets a closing `**` match zero segments, as it does in npm.
+   return path.posix.matchesGlob(`${relativePath}/`, workspaceGlobPattern(entry));
 }
 
 /**
- * True when a `workspaces` glob covers a repo-relative path.
- *
- * `**` covers any run of segments, including an empty one.
+ * Sort `workspaces` entries into inclusions and exclusions by npm's rule: an
+ * exclusion holds wherever it is listed, unless it matches a later inclusion's
+ * own glob, which cancels it entirely. An inclusion whose glob a remaining
+ * exclusion matches is dropped. Applying entries in order instead would count
+ * packages npm does not install.
  */
-export function workspaceGlobCovers(glob: string, relativePath: string): boolean {
-   const globSegments = glob.split('/').filter(segment => segment.length > 0);
-   const pathSegments = relativePath.split('/').filter(segment => segment.length > 0);
-   const matches = (globIndex: number, pathIndex: number): boolean => {
-      if (globIndex === globSegments.length) {
-         return pathIndex === pathSegments.length;
+function resolveWorkspaceEntries(workspaces: readonly string[]): { included: string[]; excluded: string[] } {
+   const excludes = (exclusion: string, entry: string): boolean =>
+      path.posix.matchesGlob(workspaceGlobPattern(entry), workspaceGlobPattern(exclusion));
+   const included: string[] = [];
+   let excluded: string[] = [];
+   for (const entry of workspaces) {
+      const markers = entry.length - entry.replace(/^!+/, '').length;
+      if (markers % 2 === 1) {
+         excluded.push(entry);
+      } else {
+         excluded = excluded.filter(exclusion => !excludes(exclusion, entry));
+         included.push(entry);
       }
-      if (globSegments[globIndex] === '**') {
-         for (let skip = pathIndex; skip <= pathSegments.length; skip += 1) {
-            if (matches(globIndex + 1, skip)) {
-               return true;
-            }
-         }
-         return false;
-      }
-      return (
-         pathIndex < pathSegments.length &&
-         segmentMatches(globSegments[globIndex], pathSegments[pathIndex]) &&
-         matches(globIndex + 1, pathIndex + 1)
-      );
-   };
-   return matches(0, 0);
+   }
+   return { included: included.filter(entry => !excluded.some(exclusion => excludes(exclusion, entry))), excluded };
 }
 
-/** Wildcards skip hidden directories and installed dependencies. */
+/** The `workspaces` entry that makes a repo-relative path a member, if any. */
+export function coveringWorkspaceEntry(workspaces: readonly string[], relativePath: string): string | undefined {
+   const { included, excluded } = resolveWorkspaceEntries(workspaces);
+   return excluded.some(entry => workspaceGlobCovers(entry, relativePath))
+      ? undefined
+      : included.find(entry => workspaceGlobCovers(entry, relativePath));
+}
+
+/** The subdirectories a wildcard may name, without installed dependencies. */
 function workspaceChildren(directory: string, probe: WorkspaceProbe): string[] {
-   return probe.listDirectories(directory).filter(name => name !== 'node_modules' && !name.startsWith('.'));
+   return probe.listDirectories(directory).filter(name => name !== 'node_modules');
 }
 
-/** Expand a `workspaces` glob to the directories it currently names. */
-function expandWorkspaceGlob(rootDir: string, glob: string, probe: WorkspaceProbe): string[] {
-   const segments = glob.split('/').filter(segment => segment.length > 0);
+/**
+ * Expand a `workspaces` entry to the directories it currently names.
+ *
+ * shortcut: a brace group holding a `/` names nothing here, expand braces
+ * before splitting if a workspace needs one.
+ */
+function expandWorkspaceGlob(rootDir: string, entry: string, probe: WorkspaceProbe): string[] {
+   const segments = workspaceGlobPattern(entry)
+      .split('/')
+      .filter(segment => segment.length > 0);
    let directories = [rootDir];
    for (const segment of segments) {
       if (segment === '**') {
@@ -272,45 +287,37 @@ function expandWorkspaceGlob(rootDir: string, glob: string, probe: WorkspaceProb
          const descendants = new Set(directories);
          for (const directory of descendants) {
             for (const name of workspaceChildren(directory, probe)) {
-               descendants.add(path.join(directory, name));
+               // As in npm, only a segment that spells out the dot names a hidden directory.
+               if (!name.startsWith('.')) {
+                  descendants.add(path.join(directory, name));
+               }
             }
          }
          directories = [...descendants];
          continue;
       }
-      if (!segment.includes('*')) {
+      if (!/[*?[{(]/.test(segment)) {
          directories = directories.map(directory => path.join(directory, segment));
          continue;
       }
       directories = directories.flatMap(directory =>
          workspaceChildren(directory, probe)
-            .filter(name => segmentMatches(segment, name))
+            .filter(name => path.posix.matchesGlob(name, segment))
             .map(name => path.join(directory, name))
       );
    }
    return directories;
 }
 
-/** Apply exclusions in order so a later entry can include a member again. */
+/** The manifests of the packages npm treats as workspace members. */
 function memberManifests(rootDir: string, workspaces: readonly string[], probe: WorkspaceProbe): JsonValue[] {
-   const members = new Set<string>();
-   for (const glob of workspaces) {
-      if (glob.startsWith('!')) {
-         const excluded = glob.slice(1).replace(/^\.\//, '');
-         for (const directory of members) {
-            if (workspaceGlobCovers(excluded, posixRelative(rootDir, directory))) {
-               members.delete(directory);
-            }
-         }
-      } else {
-         for (const directory of expandWorkspaceGlob(rootDir, glob, probe)) {
-            if (directory !== rootDir) {
-               members.add(directory);
-            }
-         }
-      }
-   }
-   return [...members].map(directory => probe.readJson(path.join(directory, 'package.json'))).filter(isJsonObject);
+   const { included, excluded } = resolveWorkspaceEntries(workspaces);
+   const members = new Set(included.flatMap(entry => expandWorkspaceGlob(rootDir, entry, probe)));
+   members.delete(rootDir);
+   return [...members]
+      .filter(directory => !excluded.some(entry => workspaceGlobCovers(entry, posixRelative(rootDir, directory))))
+      .map(directory => probe.readJson(path.join(directory, 'package.json')))
+      .filter(isJsonObject);
 }
 
 /**

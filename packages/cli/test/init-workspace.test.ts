@@ -219,6 +219,15 @@ describe('detectWorkspace', () => {
       ]);
    });
 
+   it('does not call an excluded package covered', () => {
+      const files = { 'package.json': { workspaces: ['!packages/new/server', 'packages/**'] } };
+      const detection = detectWorkspace(path.join(ROOT, 'packages/new'), fakeProbe(files));
+      expect(detection && memberPlacements(detection, ['protocol', 'server'])).toEqual([
+         { path: 'packages/new/protocol', coveredBy: 'packages/**' },
+         { path: 'packages/new/server', coveredBy: undefined }
+      ]);
+   });
+
    it('returns undefined outside a workspace', () => {
       expect(detectWorkspace(path.join(ROOT, 'anywhere'), fakeProbe({ 'package.json': { name: 'plain' } }))).toBeUndefined();
    });
@@ -312,6 +321,18 @@ describe('workspaceDeclaresVitestFrom41', () => {
       [['packages/*', '!packages/one'], 'packages/one', false],
       [['packages/**', '!packages/group/**'], 'packages/group/one', false],
       [['packages/*', '!packages/one', 'packages/one'], 'packages/one', true],
+      [['!packages/legacy/**', 'packages/**'], 'packages/legacy/one', false],
+      [['!packages/one', 'packages/*'], 'packages/one', false],
+      [['packages/**', '!packages/group/**', 'packages/group/one'], 'packages/group/two', true],
+      [['packages/**', '!packages/*'], 'packages/group/one', false],
+      [['./packages/*', '!./packages/one'], 'packages/one', false],
+      [['packages/*', '!packages/{one,two}'], 'packages/one', false],
+      [['packages/*', '!packages/o?e'], 'packages/one', false],
+      [['packages/{one,two}'], 'packages/one', true],
+      [['packages/o?e'], 'packages/one', true],
+      [['packages/.*'], 'packages/.one', true],
+      [['packages/*'], 'packages/.one', false],
+      [['packages/**'], 'packages/.one', false],
       [['**'], 'packages/node_modules/one', false]
    ] as const)('checks %s for a vitest declaration in %s', (workspaces, directory, expected) => {
       const probe = fakeProbe({ [`${directory}/package.json`]: { devDependencies: { vitest: '~4.1.10' } } });

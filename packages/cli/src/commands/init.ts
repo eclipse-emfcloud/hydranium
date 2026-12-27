@@ -15,10 +15,10 @@ import { editingHeads, INIT_HOSTS, type InitHost, isInitHost, isTheiaHost } from
 import { buildInitTemplates, readFrameworkVersion, workspaceRootPins } from './init-templates.js';
 import { kebab } from './kebab.js';
 import {
+   coveringWorkspaceEntry,
    createNodeWorkspaceProbe,
    detectWorkspace,
    parseNpmVersion,
-   workspaceGlobCovers,
    type JsonValue,
    type WorkspaceDetection,
    type WorkspaceProbe
@@ -74,7 +74,7 @@ export interface InitMemberPlacement {
 export function memberPlacements(detection: WorkspaceDetection, members: readonly InitMember[]): readonly InitMemberPlacement[] {
    return members.map(member => {
       const memberPath = `${detection.targetPath}/${member}`;
-      return { path: memberPath, coveredBy: detection.workspaces.find(glob => workspaceGlobCovers(glob, memberPath)) };
+      return { path: memberPath, coveredBy: coveringWorkspaceEntry(detection.workspaces, memberPath) };
    });
 }
 
