@@ -2303,9 +2303,16 @@ describe('AbstractProjectManager with a hook that throws', () => {
    it('shows a removal log the registry without the removed project, for a deleted, invalid or renamed descriptor', async () => {
       class RemovalRecordingManager extends FailingProjectManager {
          readonly seen: Array<[string, string | undefined, string | undefined]> = [];
+         /** Give every document the first registered project, and ask for one on each Add. */
+         firstRegistered = false;
+         protected override computeProject(target: URI): Project | undefined {
+            return this.firstRegistered ? this.projects.values().next().value : super.computeProject(target);
+         }
          protected override logProjectChange(action: 'Add/Update' | 'Remove', id: string, uri: URI): void {
             if (action === 'Remove') {
                this.seen.push([id, this.getProjectById(id)?.id, this.getProject(URI_MEMBER_A1)?.id]);
+            } else if (this.firstRegistered) {
+               this.getProject(URI_MEMBER_A1);
             }
             super.logProjectChange(action, id, uri);
          }
@@ -2319,6 +2326,8 @@ describe('AbstractProjectManager with a hook that throws', () => {
             return stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
          },
          (mgr, stubs) => {
+            // The Add log memoizes the membership while both projects are registered.
+            mgr.firstRegistered = true;
             mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@2' });
             return stubs.triggerBuildUpdate([URI_DESCRIPTOR_A], []);
          }
@@ -2482,15 +2491,21 @@ describe('AbstractProjectManager with a hook that throws', () => {
       expect(errors(stubs)).toEqual([expect.stringContaining('computeProject failed')]);
    });
 
-   it('relinks only the documents an explicit build carries when collecting them throws', async () => {
+   it('relinks the documents an explicit build carries when collecting them throws, and the rest in a follow-up', async () => {
       const { stubs, mgr } = await setup();
       mgr.descriptors.set(URI_DESCRIPTOR_A.toString(), { id: 'A@1', referenceName: 'renamed' });
       mgr.failing = 'collectAffectedDocuments';
       stubs.insideBuildUpdate = true;
 
       await stubs.triggerBuildUpdate([URI_DESCRIPTOR_A, URI_MEMBER_A1], []);
+      stubs.insideBuildUpdate = false;
+      await mgr.memberRelinkSettled();
 
-      expect(mgr.events.map(event => event.affectedDocuments)).toEqual([[URI_MEMBER_A1]]);
+      expect(mgr.events.map(event => event.affectedDocuments.map(uri => uri.toString()).sort())).toEqual([
+         [URI_MEMBER_A1.toString()],
+         [URI_DESCRIPTOR_B.toString(), URI_MEMBER_B1.toString()].sort()
+      ]);
+      expect(stubs.updates).toBe(1);
    });
 
    it('logs an async change log that rejects', async () => {

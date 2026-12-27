@@ -798,6 +798,14 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
                // Descriptor file now describes a different project id — treat
                // as remove-old + add-new so dependents on the old id can react.
                this.projects.delete(previousProjectId);
+               // The Add log may have memoized a membership of it, which the Remove log reads.
+               this.membershipCache.clear();
+               this.orFallback(
+                  'invalidateMembershipCache',
+                  () => 'Failed to drop the memoized memberships',
+                  undefined,
+                  () => this.invalidateMembershipCache()
+               );
                if (previousProject) {
                   removed.push({ id: previousProjectId, snapshot: previousProject });
                   this.orFallback(
@@ -920,20 +928,25 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
       for (const uri of deletedDescriptors) {
          excluded.add(uri.toString());
       }
-      // Every document the build carries, built only on a throw: relinking too
-      // many costs time, too few leaves stale links. An explicit build carries
-      // only its own, so one it does not would stay reset.
-      const affectedDocuments =
-         this.orFallback(
-            'collectAffectedDocuments',
-            () =>
-               `Failed to collect the documents the ${this.conceptName()} change affects, so every document the build carries is relinked`,
-            undefined,
-            () => this.collectAffectedDocuments(affectedProjectIds, excluded)
-         ) ??
-         (explicitBuild ? changed : [...this.langiumDocuments.all].map(document => document.uri)).filter(
-            uri => !excluded.has(uri.toString())
-         );
+      // Every document, built only on a throw: relinking too many costs time,
+      // too few leaves stale links.
+      let affectedDocuments = this.orFallback(
+         'collectAffectedDocuments',
+         () => `Failed to collect the documents the ${this.conceptName()} change affects, so every document is relinked`,
+         undefined,
+         () => this.collectAffectedDocuments(affectedProjectIds, excluded)
+      );
+      if (!affectedDocuments) {
+         const every = [...this.langiumDocuments.all].map(document => document.uri).filter(uri => !excluded.has(uri.toString()));
+         affectedDocuments = every;
+         if (explicitBuild) {
+            // An explicit build builds only its own, and a later update would
+            // find the registry unchanged, so a follow-up relinks the rest.
+            const building = new Set(changed.map(uri => uri.toString()));
+            affectedDocuments = every.filter(uri => building.has(uri.toString()));
+            this.queueMemberRelink(every.filter(uri => !building.has(uri.toString())));
+         }
+      }
 
       if (deferRelink) {
          // The build of the change already builds what it was given.
@@ -1035,8 +1048,9 @@ export abstract class AbstractProjectManager<TProject extends Project = Project>
     * such as those reached through a project's type, calling `super` to keep
     * the members. What it returns is relinked as the members are, in the
     * build of the change or in the follow-up build. A throw is logged, and
-    * every document the build carries is relinked but the descriptors that
-    * changed, every loaded one unless an explicit `build` calls it.
+    * every loaded document but the descriptors that changed is relinked.
+    * When an explicit `build` calls it, a follow-up build relinks those it
+    * does not carry.
     */
    protected collectAffectedDocuments(affectedProjectIds: ReadonlySet<string>, excludedUris: ReadonlySet<string>): URI[] {
       const result: URI[] = [];
